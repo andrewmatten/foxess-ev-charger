@@ -22,10 +22,12 @@ Entities disabled by default (three-phase models; the phase selector and phase s
 
 ### HACS (recommended)
 
-1. In HACS, search for **FoxESS EV Charger** and install it.
-2. Restart Home Assistant.
+FoxESS EV Charger is in the HACS default store.
 
-If it does not show up in the search, add it as a custom repository: in HACS open the three-dot menu → **Custom repositories**, add `https://github.com/andrewmatten/foxess-ev-charger` with category **Integration**, then search and install as above.
+[![Open your Home Assistant instance and open this repository in HACS.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=andrewmatten&repository=foxess-ev-charger&category=integration)
+
+1. Click the button above, or search HACS for **FoxESS EV Charger**, and install it.
+2. Restart Home Assistant.
 
 ### Manual
 
