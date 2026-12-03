@@ -142,6 +142,44 @@ class TestSessionBoundaryCrossReference:
         assert coordinator.data["diag_energy_rejections"] == 0
         assert [r for r in caplog.records if r.levelno >= logging.WARNING] == []
 
+    async def test_same_poll_session_end_and_zero_not_rejected(self, hass, caplog):
+        fake = FakeController(status=3)
+        fake.hw["current_energy_raw"] = 236
+        fake.hw["total_energy_raw"] = 1236
+        clock = Clock()
+        coordinator = await _coordinator(hass, fake, clock)
+        assert coordinator.sessions.active
+
+        # Status flips to finished AND the counter zeroes on the same poll.
+        caplog.set_level(logging.WARNING, logger="custom_components.foxess_charger.energy")
+        caplog.clear()
+        clock.t += 13
+        fake.hw["status"] = 5
+        fake.hw["current_energy_raw"] = 0
+        await coordinator.async_refresh()
+        assert coordinator.data["current_energy_raw"] == 0
+        assert coordinator.data["diag_energy_rejections"] == 0
+        assert [r for r in caplog.records if r.levelno >= logging.WARNING] == []
+
+    async def test_glitch_zero_rejected_while_paused_even_if_tracker_inactive(
+        self, hass, monkeypatch
+    ):
+        fake = FakeController(status=4)          # paused, charger holds session energy
+        fake.hw["current_energy_raw"] = 236
+        fake.hw["total_energy_raw"] = 1236
+        clock = Clock()
+        coordinator = await _coordinator(hass, fake, clock)
+        # After a user pause the tracker ends the session and needs a re-arm,
+        # while the charger still shows paused and holds the session energy.
+        coordinator.sessions.start_ts = None
+        coordinator.sessions.rearm_required = True
+        monkeypatch.setattr(coordinator, "_intent_enabled", lambda: False)
+
+        clock.t += 13
+        fake.hw["current_energy_raw"] = 0        # one glitch read
+        await coordinator.async_refresh()
+        assert coordinator.data["current_energy_raw"] == 236
+
     async def test_inactive_non_near_zero_drop_and_total_zero_still_rejected(self, hass):
         fake = FakeController(status=1)          # idle/connected, no active session
         fake.hw["current_energy_raw"] = 236

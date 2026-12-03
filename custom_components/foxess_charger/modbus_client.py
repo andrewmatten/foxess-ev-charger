@@ -156,6 +156,7 @@ class FoxESSModbusClient:
         self._lock       = threading.Lock()
         self._silent_timeouts = 0
         self._failing = False
+        self._failing_level = 0
 
         # Transport-health counters surfaced by diagnostics.
         self.txid_mismatches     = 0
@@ -257,8 +258,11 @@ class FoxESSModbusClient:
               level: int = logging.WARNING, close: bool = True) -> ModbusNoResponse:
         if counter:
             setattr(self, counter, getattr(self, counter) + 1)
-        log_level = logging.DEBUG if self._failing else level
+        # Demote repeats only up to the worst level already logged, so a
+        # WARNING-level timeout never hides a later ERROR.
+        log_level = logging.DEBUG if level <= self._failing_level else level
         self._failing = True
+        self._failing_level = max(self._failing_level, level)
         _LOGGER.log(log_level, "Modbus TCP %s:%s – %s – %s",
                     self._host, self._port, message,
                     "resetting connection" if close else "connection kept for now")
@@ -269,6 +273,7 @@ class FoxESSModbusClient:
     def _mark_ok(self) -> None:
         if self._failing:
             self._failing = False
+            self._failing_level = 0
             _LOGGER.info(
                 "Modbus TCP %s:%s – communication recovered",
                 self._host, self._port,

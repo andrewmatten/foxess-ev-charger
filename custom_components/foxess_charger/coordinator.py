@@ -22,8 +22,8 @@ from .const import (
     WORK_MODE_MAP, decode_bitmask,
 )
 from .energy import EnergyTracker
-from .protocol import UNKNOWN_ALARM_CODE, UNKNOWN_FAULT_CODE, format_firmware_version
-from .session import SessionTracker
+from .protocol import ACTIVE_STATUSES, UNKNOWN_ALARM_CODE, UNKNOWN_FAULT_CODE, format_firmware_version
+from .session import SessionTracker, valid_status
 
 if TYPE_CHECKING:
     from .adapter_api import ControllerLike
@@ -173,12 +173,17 @@ class FoxESSChargerCoordinator(DataUpdateCoordinator):
                 )
                 self._offline_since = None
             intent_enabled = self._intent_enabled()
+            # Live status, not the session tracker: the tracker is updated
+            # after this and reads "inactive" while paused after a user stop.
+            # Unknown/invalid status counts as active (keep the strict guard).
+            st = valid_status(data)
+            charger_active = st is None or st in ACTIVE_STATUSES or st == 6
             self.energy.apply(
                 data,
                 session_boundary=self.sessions.is_boundary(
                     data, intent_enabled=intent_enabled,
                 ),
-                session_active=self.sessions.active,
+                session_active=charger_active,
             )
             self.sessions.update(data, intent_enabled=intent_enabled)
         else:

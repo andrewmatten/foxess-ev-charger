@@ -414,3 +414,14 @@ class TestFailureLogDeduplication:
                 if r.name == logger_name and r.levelno == logging.ERROR
             ]
             assert len(errors_again) == 1
+
+
+def test_error_after_warning_is_not_demoted(caplog):
+    logger_name = "custom_components.foxess_charger.modbus_client"
+    client = FoxESSModbusClient(HOST, PORT, SLAVE_ID)
+    caplog.set_level(logging.DEBUG, logger=logger_name)
+    client._fail("no reply", sent=True, level=logging.WARNING, close=False)
+    client._fail("connection error", sent=True, level=logging.ERROR)
+    client._fail("connection error", sent=True, level=logging.ERROR)
+    levels = [r.levelno for r in caplog.records if r.name == logger_name]
+    assert levels == [logging.WARNING, logging.ERROR, logging.DEBUG]
