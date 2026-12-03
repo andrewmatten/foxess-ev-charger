@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased (3.2.0-beta.3)
+
+- Session energy no longer logs false rejections or increments `diag_energy_rejections` when the charger zeroes `current_energy_raw` after a session ends.
+- Repeated Modbus TCP connection errors now log once at their normal level, then at `DEBUG` until a transaction succeeds, logging one `INFO` line on recovery.
+- Solar surplus blueprint: the 60 s back-off after a refused turn-on now wakes immediately on fail-safe conditions (unavailable grid sensor, over-import, or charging turning on), and `car_connected` is re-checked immediately before `switch.turn_on`.
+- The `needs_human` Repairs issue is now synced even when polls fail while the charger is offline.
+
 ## 3.2.0-beta.2 - 2026-11-28
 
 beta.2 fixes Home Assistant's translation check (hassfest), which failed on beta.1 because the Work Mode option labels used invalid translation keys. No change to charging behaviour.
