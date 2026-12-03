@@ -409,9 +409,37 @@ action:
                       - condition: template
                         value_template: >
                           {% set g = states(grid_power_sensor) %}
-                          {% set w = (g | float(0)) * (1000 if grid_power_unit == 'kW' else 1) %}
+                          {% set u = state_attr(grid_power_sensor, 'unit_of_measurement') %}
+                          {% set w = (g | float(0)) * (1000 if u == 'kW' else 1) %}
                           {% set imp = (w * -1) if invert_grid_power_sign else w %}
-                          {{ is_number(g) and is_state(charging_switch, 'off')
+                          {% set dev = device_id(charging_switch) %}
+                          {% set sibs = device_entities(dev) if dev else [] %}
+                          {% set ns = namespace(plug=none, status=none) %}
+                          {% for e in sibs %}
+                            {% if e.startswith('binary_sensor.') and state_attr(e, 'device_class') == 'plug' %}
+                              {% set ns.plug = e %}
+                            {% elif e.startswith('sensor.') and 'finished' in (state_attr(e, 'options') or []) %}
+                              {% set ns.status = e %}
+                            {% endif %}
+                          {% endfor %}
+                          {% if vehicle_connected is string and vehicle_connected %}
+                            {% if vehicle_connected.startswith('binary_sensor.') %}
+                              {% set connected_now = is_state(vehicle_connected, 'on') %}
+                            {% else %}
+                              {% set connected_now = states(vehicle_connected) in ['connected', 'start', 'charging', 'paused', 'phase_switching'] %}
+                            {% endif %}
+                          {% elif ns.plug is not none %}
+                            {% set connected_now = is_state(ns.plug, 'on') %}
+                          {% else %}
+                            {% set connected_now = false %}
+                          {% endif %}
+                          {% if connected_now and ns.status is not none
+                              and states(ns.status) not in ['unknown', 'unavailable'] %}
+                            {% set connected_now = states(ns.status) in ['connected', 'start', 'charging', 'paused', 'phase_switching'] %}
+                          {% endif %}
+                          {{ is_number(g) and u in ['W', 'kW']
+                             and connected_now
+                             and is_state(charging_switch, 'off')
                              and state_attr(charging_switch, 'intent_enabled') != true
                              and not state_attr(charging_switch, 'latch_cause')
                              and not state_attr(charging_switch, 'needs_human')
@@ -421,12 +449,40 @@ action:
                         target:
                           entity_id: !input charging_switch
                       # A refused turn-on (for example Max Charging Power below
-                      # 1.4 kW) is not retried on every grid update: this run
-                      # holds for a minute (mode single drops triggers meanwhile).
+                      # 1.4 kW) is not retried on every grid update: wait up to
+                      # 60 s (mode single drops surplus retries meanwhile), but
+                      # wake immediately on fail-safe conditions (unavailable
+                      # grid sensor, over-import, or charging turning on/armed).
                       - if:
                           - "{{ state_attr(charging_switch, 'intent_enabled') != true }}"
                         then:
-                          - delay:
+                          - wait_template: >
+                              {% set g = states(grid_power_sensor) %}
+                              {% set u = state_attr(grid_power_sensor, 'unit_of_measurement') %}
+                              {% set bad_grid = not is_number(g) or u not in ['W', 'kW'] %}
+                              {% set w = (g | float(0)) * (1000 if u == 'kW' else 1) %}
+                              {% set imp = (w * -1) if invert_grid_power_sign else w %}
+                              {{ bad_grid
+                                 or imp > (import_ceiling_watts + hysteresis_watts)
+                                 or not is_state(charging_switch, 'off')
+                                 or state_attr(charging_switch, 'intent_enabled') == true }}
+                            timeout:
                               seconds: 60
+                            continue_on_timeout: true
+                          - if:
+                              - condition: template
+                                value_template: >
+                                  {% set g = states(grid_power_sensor) %}
+                                  {% set u = state_attr(grid_power_sensor, 'unit_of_measurement') %}
+                                  {% set bad_grid = not is_number(g) or u not in ['W', 'kW'] %}
+                                  {% set w = (g | float(0)) * (1000 if u == 'kW' else 1) %}
+                                  {% set imp = (w * -1) if invert_grid_power_sign else w %}
+                                  {{ (bad_grid or imp > (import_ceiling_watts + hysteresis_watts))
+                                     and (not is_state(charging_switch, 'off')
+                                          or state_attr(charging_switch, 'intent_enabled') == true) }}
+                            then:
+                              - action: switch.turn_off
+                                target:
+                                  entity_id: !input charging_switch
         # Within the hysteresis band around the ceiling - no adjustment.
         default: []
