@@ -13,6 +13,7 @@ reconnect-after-framing-failure behaviour.
 """
 from __future__ import annotations
 
+import logging
 from unittest.mock import patch
 
 from custom_components.foxess_charger.modbus_client import (
@@ -351,3 +352,65 @@ class TestReconnectAfterFramingFailure:
 
         assert result is None
         assert created[0].closed is True
+
+
+class TestFailureLogDeduplication:
+    def test_repeated_connection_errors_log_once_then_debug_and_info_on_recovery(self, caplog):
+        logger_name = "custom_components.foxess_charger.modbus_client"
+        client = FoxESSModbusClient(HOST, PORT, SLAVE_ID)
+        attempts = {"n": 0}
+        sockets: list[FakeSocket] = []
+
+        def fake_connect(*_args, **_kwargs):
+            attempts["n"] += 1
+            if attempts["n"] <= 5:
+                raise TimeoutError("timed out")
+            # TID increments on each call: 5 failures used TIDs 1..5,
+            # recovery reads use TIDs 6 and 7.
+            sock = FakeSocket([
+                build_frame(tid=6, unit_id=SLAVE_ID, pdu=fc03_response_pdu([42])),
+                build_frame(tid=7, unit_id=SLAVE_ID, pdu=fc03_response_pdu([43])),
+            ])
+            sockets.append(sock)
+            return sock
+
+        caplog.set_level(logging.DEBUG, logger=logger_name)
+        caplog.clear()
+        with patch("socket.create_connection", side_effect=fake_connect):
+            for _ in range(5):
+                assert client.read_registers(0x1000, 1) is None
+
+            records = [r for r in caplog.records if r.name == logger_name]
+            errors = [r for r in records if r.levelno == logging.ERROR]
+            debug_fails = [
+                r for r in records
+                if r.levelno == logging.DEBUG and "connection error" in r.getMessage()
+            ]
+            assert len(errors) == 1
+            assert len(debug_fails) == 4
+            assert client.connection_errors == 5
+            assert attempts["n"] == 5
+
+            caplog.clear()
+            assert client.read_registers(0x1000, 1) == [42]
+            assert client.read_registers(0x1000, 1) == [43]
+
+            infos = [
+                r for r in caplog.records
+                if r.name == logger_name and r.levelno == logging.INFO
+            ]
+            assert len(infos) == 1
+            assert "recovered" in infos[0].getMessage()
+
+            # A subsequent outage logs ERROR once again.
+            caplog.clear()
+            sockets[0].close()
+            client.disconnect()
+            attempts["n"] = 0
+            assert client.read_registers(0x1000, 1) is None
+            assert client.read_registers(0x1000, 1) is None
+            errors_again = [
+                r for r in caplog.records
+                if r.name == logger_name and r.levelno == logging.ERROR
+            ]
+            assert len(errors_again) == 1

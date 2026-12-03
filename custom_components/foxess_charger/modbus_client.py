@@ -155,6 +155,7 @@ class FoxESSModbusClient:
         self._sock: socket.socket | None = None
         self._lock       = threading.Lock()
         self._silent_timeouts = 0
+        self._failing = False
 
         # Transport-health counters surfaced by diagnostics.
         self.txid_mismatches     = 0
@@ -256,12 +257,22 @@ class FoxESSModbusClient:
               level: int = logging.WARNING, close: bool = True) -> ModbusNoResponse:
         if counter:
             setattr(self, counter, getattr(self, counter) + 1)
-        _LOGGER.log(level, "Modbus TCP %s:%s – %s – %s",
+        log_level = logging.DEBUG if self._failing else level
+        self._failing = True
+        _LOGGER.log(log_level, "Modbus TCP %s:%s – %s – %s",
                     self._host, self._port, message,
                     "resetting connection" if close else "connection kept for now")
         if close:
             self._close()
         return ModbusNoResponse(message, request_sent=sent)
+
+    def _mark_ok(self) -> None:
+        if self._failing:
+            self._failing = False
+            _LOGGER.info(
+                "Modbus TCP %s:%s – communication recovered",
+                self._host, self._port,
+            )
 
     def _transact(self, pdu: bytes, timeout: float | None) -> bytes:
         """Sends one PDU and returns the complete response frame.
@@ -357,6 +368,7 @@ class FoxESSModbusClient:
         """Raises ModbusExceptionResponse for a well-formed exception reply to
         our own function code. The exception PDU is exactly 2 bytes."""
         if len(response) == 9 and response[7] == (function_code | EXCEPTION_FLAG):
+            self._mark_ok()
             raise ModbusExceptionResponse(function_code, response[8], address)
 
     # ── Strict API ────────────────────────────────────────────────────────────
@@ -389,6 +401,7 @@ class FoxESSModbusClient:
                     f"FC03 @ 0x{address:04X}: byte_count {byte_count} inconsistent "
                     f"(frame {len(response)} bytes, requested {count} registers)",
                     sent=True, counter="short_reads")
+            self._mark_ok()
         # The checks above guarantee exactly `count` big-endian words follow.
         registers = list(struct.unpack(f">{count}H", response[9:]))
         _LOGGER.debug("Read %d register(s) from 0x%04X: %s", count, address, registers)
@@ -425,6 +438,7 @@ class FoxESSModbusClient:
                     f"FC{fc:02X} write 0x{address:04X}={value}: reply does not echo "
                     f"the request ({response[7:].hex()})",
                     sent=True, counter="write_echo_mismatches")
+            self._mark_ok()
         _LOGGER.debug("FC%02X Write 0x%04X = %d acknowledged", fc, address, value)
 
     # ── Legacy API ────────────────────────────────────────────────────────────
