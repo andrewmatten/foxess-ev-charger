@@ -104,3 +104,38 @@ async def test_registry_failure_logs_once_then_recovery_once(hass, enable_custom
         assert issue(hass) is not None
     finally:
         await h.async_unload()
+
+
+async def test_issue_synced_when_poll_fails_while_offline(hass, enable_custom_integrations):
+    fake = FakeController(status=1)
+    h = Harness(hass, make_entry(ENTRY), fake)
+    assert await h.async_setup()
+    try:
+        coordinator = hass.data[DOMAIN][ENTRY]["coordinator"]
+        assert issue(hass) is None
+
+        # Charger goes offline: 3 failed polls reach UpdateFailed.
+        fake.fail_poll = 5
+        for _ in range(3):
+            await coordinator.async_refresh()
+        assert coordinator.last_update_success is False
+        assert issue(hass) is None
+
+        # Hard latch lands while offline: Repairs issue must still be raised
+        # even though _async_update_data raises UpdateFailed.
+        fake.needs_human = True
+        await coordinator.async_refresh()
+        assert coordinator.last_update_success is False
+        found = issue(hass)
+        assert found is not None
+        assert found.severity == ir.IssueSeverity.ERROR
+        assert found.translation_key == "needs_human"
+
+        # A registry failure while offline must not mask UpdateFailed.
+        fake.needs_human = False
+        with patch.object(coordinator_module.ir, "async_delete_issue", side_effect=RuntimeError):
+            await coordinator.async_refresh()
+        assert coordinator.last_update_success is False
+        assert issue(hass) is not None
+    finally:
+        await h.async_unload()

@@ -15,6 +15,8 @@ derived. Covers:
 """
 from __future__ import annotations
 
+import logging
+
 import pytest
 
 from custom_components.foxess_charger.const import ENERGY_QUANTUM_KWH
@@ -110,6 +112,51 @@ class TestSessionBoundaryCrossReference:
             clock.t += 13
             await coordinator.async_refresh()
             assert coordinator.data["current_energy_raw"] == expected
+
+    async def test_post_session_zero_accepted_immediately_without_rejection(
+        self, hass, caplog
+    ):
+        fake = FakeController(status=3)
+        fake.hw["current_energy_raw"] = 236
+        fake.hw["total_energy_raw"] = 1236
+        clock = Clock()
+        coordinator = await _coordinator(hass, fake, clock)
+        assert coordinator.sessions.active
+
+        # Session ends; charger still holds final session energy for one poll.
+        clock.t += 13
+        fake.hw["status"] = 5
+        await coordinator.async_refresh()
+        assert not coordinator.sessions.active
+        assert coordinator.data["current_energy_raw"] == 236
+
+        # Charger zeroes current_energy_raw after session end: accepted immediately
+        # with no warning and no rejection counter increment.
+        caplog.set_level(logging.WARNING, logger="custom_components.foxess_charger.energy")
+        caplog.clear()
+        clock.t += 13
+        fake.hw["current_energy_raw"] = 0
+        await coordinator.async_refresh()
+        assert coordinator.data["current_energy_raw"] == 0
+        assert coordinator.energy.rejections == []
+        assert coordinator.data["diag_energy_rejections"] == 0
+        assert [r for r in caplog.records if r.levelno >= logging.WARNING] == []
+
+    async def test_inactive_non_near_zero_drop_and_total_zero_still_rejected(self, hass):
+        fake = FakeController(status=1)          # idle/connected, no active session
+        fake.hw["current_energy_raw"] = 236
+        fake.hw["total_energy_raw"] = 1236
+        clock = Clock()
+        coordinator = await _coordinator(hass, fake, clock)
+        assert not coordinator.sessions.active
+
+        clock.t += 13
+        fake.hw["current_energy_raw"] = 50       # above NEAR_ZERO_RAW_UNITS
+        fake.hw["total_energy_raw"] = 0          # allow_decrease=False
+        await coordinator.async_refresh()
+        assert coordinator.data["current_energy_raw"] == 236
+        assert coordinator.data["total_energy_raw"] == 1236
+        assert coordinator.data["diag_energy_rejections"] == 2
 
 
 # ── 2. first observation ──────────────────────────────────────────────────

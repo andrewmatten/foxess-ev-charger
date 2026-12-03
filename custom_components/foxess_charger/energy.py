@@ -75,7 +75,7 @@ class EnergyTracker:
         entry = self._last.get(key)
         return entry[0] if entry else None
 
-    def apply(self, data: dict, *, session_boundary: bool) -> None:
+    def apply(self, data: dict, *, session_boundary: bool, session_active: bool = True) -> None:
         """Replace each raw energy counter in ``data`` with a guarded value:
         accepted readings pass through, rejected or missing ones fall back
         to the last accepted value (or are removed if there is none)."""
@@ -88,7 +88,7 @@ class EnergyTracker:
                 else:
                     data[key] = last
                 continue
-            accepted = self._sanitize(key, raw, data, session_boundary)
+            accepted = self._sanitize(key, raw, data, session_boundary, session_active)
             if accepted is not None:
                 data[key] = accepted        # raw + offset
             else:
@@ -103,7 +103,8 @@ class EnergyTracker:
         live = (data.get("max_power_raw") or rated * 10) * 0.1
         return max(min(live, rated * 1.5), rated)
 
-    def _sanitize(self, key: str, raw: int, data: dict, session_boundary: bool) -> int | None:
+    def _sanitize(self, key: str, raw: int, data: dict, session_boundary: bool,
+                  session_active: bool = True) -> int | None:
         allow_decrease = ENERGY_GUARDS[key]["allow_decrease"]
         now = self._clock()
         prev_entry = self._last.get(key)
@@ -116,6 +117,7 @@ class EnergyTracker:
         decision = decide_energy_reading(
             key, raw, prev, prev_ts, now, max_power_kw, allow_decrease,
             session_boundary=session_boundary, near_zero_polls=near_zero_polls,
+            session_active=session_active,
         )
         if not decision.accepted:
             if (not allow_decrease and prev is not None and raw < prev

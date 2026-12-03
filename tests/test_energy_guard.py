@@ -236,6 +236,25 @@ class TestSessionBoundaryDecrease:
         assert not decision.accepted
         assert decision.value is None
 
+    def test_near_zero_drop_accepted_immediately_when_no_session_active(self):
+        """Post-session zeroing (near_zero_polls=1, session_active=False)
+        must be accepted immediately while active-session drops still wait."""
+        inactive = decide_energy_reading(
+            "current_energy_raw", raw=0, prev=236, prev_ts=0.0, now=13.0,
+            max_power_kw=RATED_KW, allow_decrease=True,
+            session_boundary=False, near_zero_polls=1, session_active=False,
+        )
+        assert inactive.accepted
+        assert inactive.value == 0
+
+        active = decide_energy_reading(
+            "current_energy_raw", raw=0, prev=236, prev_ts=0.0, now=13.0,
+            max_power_kw=RATED_KW, allow_decrease=True,
+            session_boundary=False, near_zero_polls=1, session_active=True,
+        )
+        assert not active.accepted
+        assert active.value is None
+
 
 class TestCumulativeWindowCheck:
     """a sustained corruption of exactly one

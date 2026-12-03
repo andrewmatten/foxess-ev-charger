@@ -178,6 +178,7 @@ class FoxESSChargerCoordinator(DataUpdateCoordinator):
                 session_boundary=self.sessions.is_boundary(
                     data, intent_enabled=intent_enabled,
                 ),
+                session_active=self.sessions.active,
             )
             self.sessions.update(data, intent_enabled=intent_enabled)
         else:
@@ -194,6 +195,12 @@ class FoxESSChargerCoordinator(DataUpdateCoordinator):
                     "Could not read FoxESS status block (%d consecutive)", self._status_failures,
                 )
             if self.data is None or self._status_failures >= MAX_STATUS_READ_FAILURES:
+                try:
+                    needed = getattr(self.controller, "needs_human", False) is True
+                except Exception:  # noqa: BLE001 - must not mask UpdateFailed
+                    pass
+                else:
+                    self._sync_needs_human_issue(needed)
                 raise UpdateFailed(
                     f"Charger unreachable: status block failed {self._status_failures} "
                     "polls in a row"
