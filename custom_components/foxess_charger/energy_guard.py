@@ -116,7 +116,6 @@ def decide_energy_reading(
     allow_decrease: bool,
     session_boundary: bool = False,
     near_zero_polls: int = NEAR_ZERO_CONFIRM_POLLS,
-    session_active: bool = True,
 ) -> EnergyGuardDecision:
     """Decides whether `raw` is a plausible next reading for a counter.
 
@@ -179,8 +178,8 @@ def decide_energy_reading(
         # values copied from a previous session.
         boundary_max_raw = max_plausible_delta
         plausible_reset = session_boundary and raw <= boundary_max_raw
-        near_zero_reset = raw <= NEAR_ZERO_RAW_UNITS and (
-            not session_active or near_zero_polls >= NEAR_ZERO_CONFIRM_POLLS
+        near_zero_reset = (
+            raw <= NEAR_ZERO_RAW_UNITS and near_zero_polls >= NEAR_ZERO_CONFIRM_POLLS
         )
         implausible = not (allow_decrease and (plausible_reset or near_zero_reset))
     else:

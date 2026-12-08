@@ -281,7 +281,7 @@ class SnapshotReader:
     """Stateful snapshot helper owned by whoever owns the transport.
 
     - Static identity is read until each string has been obtained once (or the
-      charger definitively refuses its register with a Modbus exception), then
+      charger says the register does not exist: Modbus exception 0x01/0x02), then
       served from cache; it never costs a per-poll wire read afterwards.
     - The automatic phase switching block is polled until the device definitively refuses it
       (Modbus exception, as on single-phase units); after that it is no
@@ -316,8 +316,11 @@ class SnapshotReader:
                 continue
             try:
                 text = decode_ascii(await self._io.read(address, count))
-            except CommandRefused:
-                self._refused_identity.add(address)
+            except CommandRefused as ex:
+                # Illegal function / data address only: busy, device failure
+                # or gateway codes are transient and worth another read.
+                if ex.code in (0x01, 0x02):
+                    self._refused_identity.add(address)
                 continue
             except TransportError:
                 continue

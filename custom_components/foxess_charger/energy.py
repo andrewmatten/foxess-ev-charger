@@ -117,9 +117,12 @@ class EnergyTracker:
         decision = decide_energy_reading(
             key, raw, prev, prev_ts, now, max_power_kw, allow_decrease,
             session_boundary=session_boundary, near_zero_polls=near_zero_polls,
-            session_active=session_active,
         )
         if not decision.accepted:
+            if allow_decrease and not session_active and raw <= NEAR_ZERO_RAW_UNITS:
+                # Expected zeroing after a session: hold the last value until
+                # confirmed, without counting it as a rejection.
+                return None
             if (not allow_decrease and prev is not None and raw < prev
                     and self._track_counter_reset(key, raw_in, prev, now, max_power_kw)):
                 # Confirmed hardware reset: offset updated, value carries on.

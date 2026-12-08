@@ -23,11 +23,11 @@ async def test_setup_with_unreadable_power_cap_fails_closed():
     clock = FakeClock()
     io = FakeIO(clock, charging=True)
     real_read = io.read
-    fail_cap = [True]
+    fail_cap = [3]          # the first try and both retries
 
     async def read(address, count):
         if address == POW and fail_cap[0]:
-            fail_cap[0] = False
+            fail_cap[0] -= 1
             raise TransportError("0x3002 unreadable")
         return await real_read(address, count)
 

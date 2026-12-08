@@ -54,3 +54,20 @@ async def test_persistence_salvage_drops_out_of_range_time_validity(
     result = await ChargerStorage(hass, entry).async_load()
     assert "user_time_validity_s" not in result.controller
     assert result.controller["user_default_current_raw"] == 160
+
+
+async def test_restore_survives_one_lost_power_cap_read():
+    clock = FakeClock()
+    io = FakeIO(clock)
+    read, lost = io.read, []
+
+    async def flaky(address, count):
+        if address == 0x3002 and not lost:
+            lost.append(address)
+            raise TimeoutError
+        return await read(address, count)
+
+    io.read = flaky
+    c = ChargingController(io, clock=clock, sleep=clock.sleep, read_snapshot=snapshot)
+    await c.async_initialize(saved(), configure_safety=False)
+    assert lost and c._intent.enabled

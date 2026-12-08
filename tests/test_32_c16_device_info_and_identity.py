@@ -126,3 +126,12 @@ async def test_snapshot_reader_caches_command_refused_per_identity_register():
     assert all(
         addr not in (REG_ID_MODEL_CODE, REG_ID_SERIAL_NUMBER) for addr, _ in io.reads
     )
+
+
+async def test_snapshot_reader_retries_identity_after_transient_exception():
+    io = RegisterMap()
+    io.fail[REG_ID_MODEL_CODE] = CommandRefused("server device busy", 0x06)
+    reader = protocol.SnapshotReader(io)
+    assert "id_model_code" not in await reader.async_read()
+    del io.fail[REG_ID_MODEL_CODE]
+    assert (await reader.async_read())["id_model_code"] == "A7300P1"

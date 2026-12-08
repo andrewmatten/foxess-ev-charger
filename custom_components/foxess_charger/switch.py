@@ -80,14 +80,7 @@ class _ControllerSwitch(
         except ControlError as err:
             await self.coordinator.async_request_refresh()
             raise HomeAssistantError(f"FoxESS: failed to {action}: {err}") from err
-        self._applying_service_context = ctx
-        try:
-            self._restore_service_context(ctx)
-            await self.coordinator.async_refresh()
-            self._restore_service_context(ctx)
-            self.async_write_ha_state()
-        finally:
-            self._applying_service_context = None
+        await self._async_refresh_with_context(ctx)
         return result
 
 

@@ -183,9 +183,9 @@ async def test_reconfigure_updates_connection_and_keeps_identity(
     assert done["type"] is FlowResultType.ABORT
     assert done["reason"] == "reconfigure_successful"
     assert dict(entry.data) == NEW
-    # Same entry, same identity: nothing else moved.
+    # Same entry; the unique_id follows the address, freeing the old one.
     assert entry.entry_id == ENTRY
-    assert entry.unique_id == LEGACY_UNIQUE_ID
+    assert entry.unique_id == f"{NEW[CONF_HOST]}-{NEW[CONF_SLAVE_ID]}"
     assert dict(entry.options) == {"scan_interval": 10}
     assert entry.title == "FoxESS Charger (192.0.2.10)"
     registry = er.async_get(hass)

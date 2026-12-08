@@ -269,11 +269,4 @@ class FoxESSNumber(
             "%s set to %s (register value %d): %s",
             description.key, value, raw, self._last_outcome,
         )
-        self._applying_service_context = context
-        try:
-            self._restore_service_context(context)
-            await self.coordinator.async_refresh()
-            self._restore_service_context(context)
-            self.async_write_ha_state()
-        finally:
-            self._applying_service_context = None
+        await self._async_refresh_with_context(context)

@@ -29,6 +29,7 @@ from homeassistant.helpers.storage import Store
 from .const import (
     DOMAIN,
     ENERGY_GUARDS,
+    LATCH_RANK,
     REG_MAX_CHARGING_CURRENT,
     REG_MAX_CHARGING_POWER,
     SAVED_POWER_RAW_MAX,
@@ -471,9 +472,7 @@ class ChargerStorage:
             return -1
         if cls._is_hard_latch(controller):
             return 3
-        return {"comms": 0, "fault": 1, "stop_failed": 2}.get(
-            controller.get("latch_cause"), 3
-        )
+        return LATCH_RANK.get(controller.get("latch_cause"), 3)
 
     @classmethod
     def _is_more_protective(cls, candidate: dict, previous: dict | None) -> bool:

@@ -103,6 +103,17 @@ class FoxESSServiceContextMixin:
         if context is not None:
             super().async_set_context(context)
 
+    async def _async_refresh_with_context(self, context: Context | None) -> None:
+        """Refresh and publish, attributed to the service call."""
+        self._applying_service_context = context
+        try:
+            self._restore_service_context(context)
+            await self.coordinator.async_refresh()
+            self._restore_service_context(context)
+            self.async_write_ha_state()
+        finally:
+            self._applying_service_context = None
+
     @callback
     def _handle_coordinator_update(self) -> None:
         if self._applying_service_context is not None:

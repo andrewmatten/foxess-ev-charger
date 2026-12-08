@@ -113,7 +113,7 @@ class TestSessionBoundaryCrossReference:
             await coordinator.async_refresh()
             assert coordinator.data["current_energy_raw"] == expected
 
-    async def test_post_session_zero_accepted_immediately_without_rejection(
+    async def test_post_session_zero_confirmed_without_rejection(
         self, hass, caplog
     ):
         fake = FakeController(status=3)
@@ -130,13 +130,17 @@ class TestSessionBoundaryCrossReference:
         assert not coordinator.sessions.active
         assert coordinator.data["current_energy_raw"] == 236
 
-        # Charger zeroes current_energy_raw after session end: accepted immediately
-        # with no warning and no rejection counter increment.
+        # Charger zeroes current_energy_raw after session end: held until
+        # confirmed, with no warning and no rejection counter increment.
         caplog.set_level(logging.WARNING, logger="custom_components.foxess_charger.energy")
         caplog.clear()
         clock.t += 13
         fake.hw["current_energy_raw"] = 0
         await coordinator.async_refresh()
+        assert coordinator.data["current_energy_raw"] == 236   # one zero is not enough
+        for _ in range(2):
+            clock.t += 13
+            await coordinator.async_refresh()
         assert coordinator.data["current_energy_raw"] == 0
         assert coordinator.energy.rejections == []
         assert coordinator.data["diag_energy_rejections"] == 0
@@ -156,7 +160,9 @@ class TestSessionBoundaryCrossReference:
         clock.t += 13
         fake.hw["status"] = 5
         fake.hw["current_energy_raw"] = 0
-        await coordinator.async_refresh()
+        for _ in range(3):
+            await coordinator.async_refresh()
+            clock.t += 13
         assert coordinator.data["current_energy_raw"] == 0
         assert coordinator.data["diag_energy_rejections"] == 0
         assert [r for r in caplog.records if r.levelno >= logging.WARNING] == []

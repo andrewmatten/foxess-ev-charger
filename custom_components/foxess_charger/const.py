@@ -432,3 +432,7 @@ def get_capabilities(model_code: str | None) -> dict[str, float]:
             if upper.startswith(prefix):
                 return caps
     return DEFAULT_CAPABILITY
+
+# Latch causes, by severity: a worse cause replaces a milder one, never back.
+# hard never auto-releases.
+LATCH_RANK = {"comms": 0, "fault": 1, "stop_failed": 2, "hard": 3}

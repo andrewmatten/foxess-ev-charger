@@ -84,14 +84,7 @@ class _EnumRegisterSelect(
             raise HomeAssistantError(
                 f"FoxESS: failed to set {label} to {option}: {err}"
             ) from err
-        self._applying_service_context = context
-        try:
-            self._restore_service_context(context)
-            await self.coordinator.async_refresh()
-            self._restore_service_context(context)
-            self.async_write_ha_state()
-        finally:
-            self._applying_service_context = None
+        await self._async_refresh_with_context(context)
 
 
 class FoxESSWorkModeSelect(_EnumRegisterSelect):

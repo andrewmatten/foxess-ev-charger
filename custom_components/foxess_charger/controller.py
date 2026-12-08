@@ -36,6 +36,7 @@ from typing import Any, Awaitable, Callable
 
 from .const import (
     CP_STATUS_MAP,
+    LATCH_RANK,
     MAX_POWER_RAW,
     SAVED_POWER_RAW_MAX,
     STATUS_MAP,
@@ -102,9 +103,6 @@ COMMS_LATCH_RELEASE_S = 120
 FAULT_RELEASE_S = 600
 RELEASE_HOLD_MAX_S = 7200
 STOP_FALLBACK_CLEAR_S = 300        # quiet 'stopped' becomes a plain pause
-# Latch causes, by severity: a worse cause replaces a milder one, never back.
-# hard never auto-releases.
-LATCH_RANK = {"comms": 0, "fault": 1, "stop_failed": 2, "hard": 3}
 # Fault bits that clear by themselves (FAULT_BITS in const.py): over/under
 # voltage, port temperature, frequency, CP, external meter comms, ambient temp.
 SELF_CLEARING_FAULT_MASK = sum(1 << b for b in (1, 2, 4, 7, 8, 14, 16))
@@ -591,11 +589,7 @@ class ChargingController:
                 revision=max(self._intent.revision, candidate.revision) + 1,
             )
             self._persisted = await self._save_intent()
-            if self._intent.safety_latched and (
-                not before.safety_latched
-                or LATCH_RANK.get(self._intent.latch_cause, 2)
-                > LATCH_RANK.get(before.latch_cause, 2)
-            ):
+            if self._latched_worse_since(before):
                 raise ControlError(self._last_error or "charger fault; output latched to zero")
             raise _Superseded
         self._intent = candidate
@@ -816,6 +810,18 @@ class ChargingController:
         _LOGGER.error("FoxESS %s; output latched to zero", self._last_error)
         await self._latch_fault(cause)
         return True
+
+    def _clear_cap_ack(self) -> None:
+        self._protect.discard(_REASON_CAP_ACK)
+        self._cap_zero_confirmed = False
+
+    def _latched_worse_since(self, before: Intent) -> bool:
+        """True if a new or worse latch landed since ``before``."""
+        i = self._intent
+        return i.safety_latched and (
+            not before.safety_latched
+            or LATCH_RANK.get(i.latch_cause, 2) > LATCH_RANK.get(before.latch_cause, 2)
+        )
 
     def _worse(self, cause: str) -> bool:
         """True if latching ``cause`` is new or worse than the current latch."""
@@ -1119,8 +1125,7 @@ class ChargingController:
                     stop_fallback=False,
                     latch_cause=None,
                 )
-                self._protect.discard(_REASON_CAP_ACK)
-                self._cap_zero_confirmed = False
+                self._clear_cap_ack()
                 wire = self._wire()
                 power, current = wire
                 if not (power or current):
@@ -1198,11 +1203,9 @@ class ChargingController:
             pause_deadline = self._clock() + self._pause_timeout
             if await self._await_evidence(ok, wire, pause_deadline) is None:
                 await self._stop_sequence()
-                self._protect.discard(_REASON_CAP_ACK)
-                self._cap_zero_confirmed = False
+                self._clear_cap_ack()
                 return CommandResult("confirmed", self._intent.revision, None)
-            self._protect.discard(_REASON_CAP_ACK)
-            self._cap_zero_confirmed = False
+            self._clear_cap_ack()
         elif power or current:     # None = nothing written: never confirm (or Start) a session
             try:
                 started = await self._confirm_session(
@@ -1564,8 +1567,7 @@ class ChargingController:
                 or self._intent.stop_fallback
                 or (ev.valid and self._cap_zero_confirmed)
             ):
-                self._protect.discard(_REASON_CAP_ACK)
-                self._cap_zero_confirmed = False
+                self._clear_cap_ack()
             wire = self._wire()
             power, current = wire
             orig_power = power
@@ -1809,7 +1811,13 @@ class ChargingController:
                     # (a pause or fault zero whose save may not have landed):
                     # the hardware contradicts the saved enable, so stay paused
                     # until an explicit enable.
-                    cap = await self._read(REG_MAX_CHARGING_POWER)
+                    # Retried: one lost reply must not pause a running charge.
+                    for attempt in range(3):
+                        if attempt:
+                            await self._sleep(self._retry)
+                        cap = await self._read(REG_MAX_CHARGING_POWER)
+                        if cap is not None:
+                            break
                     if cap is None:
                         self._last_error = (
                             "restored enabled intent but charger power cap unreadable; paused"
@@ -1987,11 +1995,7 @@ class ChargingController:
                 if self._max_power is None:
                     self._max_power = regs[0]
             if self._intent.revision != start_rev:
-                if self._intent.safety_latched and (
-                    not start_intent.safety_latched
-                    or LATCH_RANK.get(self._intent.latch_cause, 2)
-                    > LATCH_RANK.get(start_intent.latch_cause, 2)
-                ):
+                if self._latched_worse_since(start_intent):
                     raise ControlError(
                         self._last_error or "charger fault; output latched to zero"
                     )
@@ -2031,8 +2035,7 @@ class ChargingController:
             except _Superseded:
                 self._counters["superseded"] += 1
                 return CommandResult("superseded", self._intent.revision)
-            self._protect.discard(_REASON_CAP_ACK)
-            self._cap_zero_confirmed = False
+            self._clear_cap_ack()
             return await self._run(
                 lambda: self._op_apply(intent.revision, True)
             )

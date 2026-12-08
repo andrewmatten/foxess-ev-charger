@@ -53,7 +53,7 @@ CONNECTION_SCHEMA = vol.Schema(
 class FoxESSChargerConfigFlow(ConfigFlow, domain=DOMAIN):
     """One entry per charger, identified by host and Modbus unit ID.
 
-    A reconfigure never changes an entry's unique_id.
+    A reconfigure moves the unique_id along with the address.
     """
 
     VERSION = 1
@@ -90,7 +90,7 @@ class FoxESSChargerConfigFlow(ConfigFlow, domain=DOMAIN):
         """Move an existing entry to another host, port or unit ID.
 
         Same connection check as setup, then the entry is updated in place:
-        entry_id, unique_id, options and entities are untouched.
+        entry_id, options and entities are untouched.
         """
         entry = self._get_reconfigure_entry()
         errors: dict[str, str] = {}
@@ -106,6 +106,7 @@ class FoxESSChargerConfigFlow(ConfigFlow, domain=DOMAIN):
             if not errors:
                 return self.async_update_reload_and_abort(
                     entry,
+                    unique_id=f"{host}-{slave_id}",
                     data={
                         **entry.data,
                         CONF_HOST: host,
@@ -123,7 +124,7 @@ class FoxESSChargerConfigFlow(ConfigFlow, domain=DOMAIN):
 
     def _address_in_use(self, host: str, slave_id: int, exclude: str | None = None) -> bool:
         """True if another entry already talks to this charger (its current
-        address, which a reconfigure may have moved away from its unique_id)."""
+        address; an entry's unique_id may predate it)."""
         return any(
             e.entry_id != exclude
             and str(e.data.get(CONF_HOST, "")).strip().lower() == host.lower()
