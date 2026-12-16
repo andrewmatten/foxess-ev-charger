@@ -1,10 +1,12 @@
 # Changelog
 
-## Unreleased (3.2.0-beta.3)
+## 3.2.0 - 2026-12-16
+
+Stable release of the 3.2 line (beta.1, beta.2 plus the fixes below). Fixes since beta.2:
 
 - Session energy no longer logs false rejections or increments `diag_energy_rejections` when the charger zeroes `current_energy_raw` after a session ends. A zero is still confirmed over 3 polls, so one bad read cannot wipe the session energy.
 - A "busy" or gateway error while reading the model or serial number is retried instead of leaving a 22 kW charger treated as 7.3 kW until reload.
-- Changing a charger's address with Reconfigure now frees the old address for adding another charger.
+- Changing a charger's address with Reconfigure now frees the old address for adding another charger.  Reconfigure also refuses an address that matches another entry's stored ID (entries moved under beta.2).
 - One lost power-limit read during a restart no longer pauses a running charge.
 - Repeated Modbus TCP connection errors now log once at their normal level, then at `DEBUG` until a transaction succeeds, logging one `INFO` line on recovery.
 - Solar surplus blueprint: the 60 s back-off after a refused turn-on now wakes immediately on fail-safe conditions (unavailable grid sensor, over-import, or charging turning on), and `car_connected` is re-checked immediately before `switch.turn_on`.

@@ -261,3 +261,22 @@ async def test_reconfigure_and_add_refuse_an_address_another_entry_uses(
     again = await _add(hass, {CONF_HOST: "192.0.2.11", CONF_PORT: 502, CONF_SLAVE_ID: 1})
     assert again["type"] is FlowResultType.ABORT
     assert again["reason"] == "already_configured"
+
+
+async def test_reconfigure_refuses_address_matching_another_entrys_stale_unique_id(
+    hass, enable_custom_integrations
+):
+    """A beta.2 entry moved to .11 still carries unique_id .10; reconfiguring another onto .10 must not clone it."""
+    a = MockConfigEntry(domain=DOMAIN, unique_id="192.0.2.10-1", title="A",
+                        data={CONF_HOST: "192.0.2.11", CONF_PORT: 502, CONF_SLAVE_ID: 1})
+    b = MockConfigEntry(domain=DOMAIN, unique_id="192.0.2.30-1", title="B",
+                        data={CONF_HOST: "192.0.2.30", CONF_PORT: 502, CONF_SLAVE_ID: 1})
+    a.add_to_hass(hass)
+    b.add_to_hass(hass)
+    form = await _start_reconfigure(hass, b)
+    with patch(PROBE, return_value=True):
+        result = await hass.config_entries.flow.async_configure(
+            form["flow_id"], {CONF_HOST: "192.0.2.10", CONF_PORT: 502, CONF_SLAVE_ID: 1})
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "already_configured"
+    assert b.unique_id == "192.0.2.30-1"

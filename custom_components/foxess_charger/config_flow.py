@@ -100,7 +100,10 @@ class FoxESSChargerConfigFlow(ConfigFlow, domain=DOMAIN):
             port = user_input[CONF_PORT]
             slave_id = user_input[CONF_SLAVE_ID]
             # Two entries on one charger would be two writers.
-            if self._address_in_use(host, slave_id, exclude=entry.entry_id):
+            if self._address_in_use(host, slave_id, exclude=entry.entry_id) or any(
+                e.entry_id != entry.entry_id and e.unique_id == f"{host}-{slave_id}"
+                for e in self._async_current_entries()
+            ):
                 return self.async_abort(reason="already_configured")
             errors = await self._async_connection_errors(host, port, slave_id)
             if not errors:
