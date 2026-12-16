@@ -80,15 +80,16 @@ async def test_german_setup_translates_select_and_switch_names(
     assert await harness.async_setup()
     try:
         registry = er.async_get(hass)
+        # Keyed by domain too: the phase_sequence sensor and select share a unique_id.
         by_uid = {
-            e.unique_id: e
+            (e.domain, e.unique_id): e
             for e in er.async_entries_for_config_entry(registry, ENTRY_ID)
         }
         # Selects and switches previously had hardcoded _attr_name in English.
-        assert by_uid[f"{ENTRY_ID}_work_mode"].original_name == "Arbeitsmodus"
-        assert by_uid[f"{ENTRY_ID}_phase_sequence"].original_name == "Phasenumschaltung"
-        assert by_uid[f"{ENTRY_ID}_charging"].original_name == "Laden"
-        assert by_uid[f"{ENTRY_ID}_lock"].original_name == "Sperre"
+        assert by_uid[("select", f"{ENTRY_ID}_work_mode")].original_name == "Arbeitsmodus"
+        assert by_uid[("select", f"{ENTRY_ID}_phase_sequence")].original_name == "Phasenumschaltung"
+        assert by_uid[("switch", f"{ENTRY_ID}_charging")].original_name == "Laden"
+        assert by_uid[("switch", f"{ENTRY_ID}_lock")].original_name == "Sperre"
     finally:
         await harness.async_unload()
 
