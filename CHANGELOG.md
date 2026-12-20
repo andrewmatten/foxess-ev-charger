@@ -1,5 +1,12 @@
 # Changelog
 
+## 3.2.3 - unreleased
+
+Gentler on chargers whose Modbus TCP server stalls (#6). Safety timers and healthy-link behaviour are unchanged.
+
+- After a failed connect, or a silent connection being reset, status reads now wait before dialing again: 5 s, then 10, 20, 40, up to 60 s. Before, a stalled charger got a fresh connection and request about every 5 s for the whole outage.
+- Writes never wait: a protective power-cap write always dials straight away. The first valid reply to anything ends the backoff.
+
 ## 3.2.2 - 2026-12-20
 
 More fixes for chargers whose Modbus TCP server stalls intermittently (#6). The 20 s setpoint heartbeat, transaction timeout and safety limits are unchanged.

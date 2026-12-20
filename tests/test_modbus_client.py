@@ -355,9 +355,12 @@ class TestReconnectAfterFramingFailure:
 
 
 class TestFailureLogDeduplication:
-    def test_repeated_connection_errors_log_once_then_debug_and_info_on_recovery(self, caplog):
+    def test_repeated_connection_errors_log_once_then_debug_and_info_on_recovery(self, caplog, monkeypatch):
         logger_name = "custom_components.foxess_charger.modbus_client"
         client = FoxESSModbusClient(HOST, PORT, SLAVE_ID)
+        # Back-to-back reads must all dial here, so turn the read backoff off.
+        monkeypatch.setattr(
+            "custom_components.foxess_charger.modbus_client.READ_BACKOFF_INITIAL", 0.0)
         attempts = {"n": 0}
         sockets: list[FakeSocket] = []
 
