@@ -139,3 +139,44 @@ async def test_paused_retry_never_later_than_the_normal_cadence():
     c._sleep_or_wake = record
     await c._refresh_loop()
     assert waits == [pytest.approx(1.0)]
+
+
+async def test_paused_refresh_that_overran_its_interval_still_waits_1_s():
+    c, io = await make(saved(enabled=False, power=0), retry_interval=3.0)
+    waits: list[float] = []
+
+    async def stalled(_op):
+        io.clock.now += 25.0
+        return False
+
+    async def record(seconds):
+        waits.append(seconds)
+        c._closing = True
+        return False
+
+    c._run = stalled
+    c._sleep_or_wake = record
+    await c._refresh_loop()
+    assert waits == [pytest.approx(1.0)]
+
+
+async def test_wrong_read_back_after_unacked_zero_resets_the_release_timer():
+    c, io = await make(saved(enabled=False, power=0, safety_latched=True,
+                             latch_cause="comms"))
+    io.clock.now += 20
+    await c._op_refresh()                 # acked zero starts the timer
+    assert c._link_ok_since is not None
+    io.car_draw = False                   # not drawing: only the cap evidence counts
+    io.refuse.add(POW)
+    io.regs[POW] = 73                     # refused, and the cap is not zero
+    io.clock.now += 20
+    await c._op_refresh()
+    assert c._link_ok_since is None
+
+
+async def test_busy_refusal_of_current_still_gets_the_quick_retry():
+    c, io = await make(saved(power=70, current=100), retry_interval=3.0)
+    io.refuse.add(CUR)
+    io.refuse_code = 6                    # Busy: may succeed next time
+    io.clock.now += 20
+    assert not await c._op_refresh()

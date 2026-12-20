@@ -156,6 +156,9 @@ WORK_MODE_ERRORS = {
        "Set the charger Work Mode to Plug&Charge or Controlled.",
 }
 
+# Modbus exception codes that will not change on a retry (illegal function,
+# address, value); Busy and gateway errors still get the 3 s retry.
+_PERMANENT_REFUSALS = frozenset({1, 2, 3})
 _REASON_TELEMETRY = "telemetry_uncertain"
 _REASON_CAP_ACK = "cap_ack_timeout"
 _REASON_SAFETY = "safety_config_unconfirmed"
@@ -1653,7 +1656,9 @@ class ChargingController:
                     back = await self._read(address)
                     good = back is not None and back[0] == value
                     if (address == REG_MAX_CHARGING_CURRENT
-                            and self._counters["refusals"] > refusals):
+                            and self._counters["refusals"] > refusals
+                            and self._last_refusal is not None
+                            and self._last_refusal[1] in _PERMANENT_REFUSALS):
                         # The charger answered and refused 0x3001: retrying
                         # in 3 s will not change its mind. If the read-back
                         # still holds the value it is only degraded (keeps the
@@ -1735,12 +1740,14 @@ class ChargingController:
                 self._last_error = "charger setpoint not confirmed by read-back"
                 self._note_readback(False)
                 await self._latch_fault("comms")
-            # Zero written and acknowledged: confirmed True, mismatch False;
-            # nothing written, no ack or read-back lost: None (no evidence,
-            # the release timer just waits).
-            await self._note_link_health(
-                ev, not mismatched
-                if seen and power == 0 and not lost and not zero_unacked else None)
+            # Zero written: a wrong read-back is False (resets the release
+            # timer, ack or not); acknowledged and matching is True; nothing
+            # written, no ack or read-back lost: None (no evidence, the
+            # release timer just waits).
+            zero_ev = None
+            if seen and power == 0 and not lost:
+                zero_ev = False if mismatched else (None if zero_unacked else True)
+            await self._note_link_health(ev, zero_ev)
         self._counters["refreshes" if ok else "refresh_failures"] += 1
         self._maybe_correct(ev)
         return ok
@@ -2205,9 +2212,9 @@ class ChargingController:
         gap = min(self._retry, interval)
         if self._cap_at is not None:
             return max(started + gap, ended + min(gap, 1.0))
-        # Never later than the normal cadence: a long stalled refresh must not
-        # push the next zero past validity/3.
-        return min(ended + gap, started + interval)
+        # Never later than the normal cadence (a long stalled refresh must not
+        # push the next zero past validity/3), but at least 1 s after the end.
+        return min(ended + gap, max(started + interval, ended + min(gap, 1.0)))
 
     async def _sleep_or_wake(self, seconds: float) -> bool:
         """Sleep; True if woken early because the refresh interval shrank."""
