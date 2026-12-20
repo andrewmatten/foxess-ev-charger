@@ -106,8 +106,12 @@ async def test_lossy_link_never_enabled_without_a_recent_cap_ack(p):
         assert s["exposed"] == 0, (seed, s)
 
 
-@pytest.mark.xfail(strict=True, reason="known limit: the 45 s no-ack limit ends a firmware 1.8 session on a lossy link; see CHANGELOG 3.1.3")
-@pytest.mark.parametrize("p", [0.05, 0.1])
+@pytest.mark.parametrize("p", [
+    # 3.2.1 (#6): no 0x3005 read after a lost status frame, so 5 % loss no
+    # longer stacks two timeouts into one refresh and the session survives.
+    0.05,
+    pytest.param(0.1, marks=pytest.mark.xfail(strict=True, reason="known limit: the 45 s no-ack limit ends a firmware 1.8 session on a lossy link; see CHANGELOG 3.1.3")),
+])
 async def test_lossy_link_keeps_charging_on_fw18(p):
     for seed in SEEDS:
         s = await run(p, seed)

@@ -1,5 +1,12 @@
 # Changelog
 
+## 3.2.1 - 2026-12-20
+
+Fixes for chargers whose Modbus TCP server stalls intermittently (#6). The 20 s setpoint heartbeat, transaction timeout and safety limits are unchanged.
+
+- A comms-only safety latch now releases after at most 8 minutes of healthy link (120 s, then 240 s, then 480 s on repeated drops). It used to double up to 2 hours. Charging still stays paused after a release until it is enabled again. Fault and Stop-failure latches keep their existing backoff.
+- The setpoint refresh no longer reads Command Time Validity (0x3005) right after a status read that got no reply, and skips the read when a poll or confirmed write saw the value within half a refresh interval. The poll's config block now feeds the value in. On a stalling charger a failed refresh now costs one 5 s timeout instead of two.
+
 ## 3.2.0 - 2026-12-16
 
 Stable release of the 3.2 line (beta.1, beta.2 plus the fixes below). Fixes since beta.2:

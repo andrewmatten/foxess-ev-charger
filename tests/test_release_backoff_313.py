@@ -60,13 +60,14 @@ async def test_back_to_back_fault_holds_double_to_the_ceiling():
     assert_holds(holds, [600, 1200, 2400, 4800, 7200, 7200, 7200])
 
 
-async def test_back_to_back_comms_holds_double_to_the_ceiling():
+async def test_back_to_back_comms_holds_double_to_the_comms_ceiling():
+    """#6: a flaky Modbus server must not hold charging off for hours."""
     c, io = await comms_latched()
     holds = []
     for _ in range(8):
         holds.append(await measure_hold(c, io))
         await drop_link_during_enable(c, io)
-    assert_holds(holds, [120, 240, 480, 960, 1920, 3840, 7200, 7200])
+    assert_holds(holds, [120, 240, 480, 480, 480, 480, 480, 480])
 
 
 async def test_stop_failed_backs_off_from_the_fault_base():
