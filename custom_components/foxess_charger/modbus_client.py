@@ -424,7 +424,7 @@ class FoxESSModbusClient:
             if self._sock is None and until is not None and time.monotonic() < until:
                 # Not counted or logged: nothing was put on the wire.
                 raise ModbusNoResponse(
-                    f"read backoff after link loss ({until - time.monotonic():.1f} s left)",
+                    f"read backoff after link loss ({max(0.0, until - time.monotonic()):.1f} s left)",
                     request_sent=False)
             response = self._transact(pdu, timeout)
             self._check_exception(response, FC_READ_HOLDING, address)
@@ -534,6 +534,10 @@ class FoxESSModbusClient:
         """Closes the persistent connection; waits for any in-flight transaction."""
         with self._lock:
             self._close()
+            # A deliberate reconnect (reload, options change) starts fresh.
+            self._backoff = 0.0
+            self._backoff_until = None
+            self._down_since = None
 
 
 def decode_ascii(regs: list[int] | tuple[int, ...]) -> str:
