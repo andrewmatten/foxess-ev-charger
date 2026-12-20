@@ -1638,7 +1638,7 @@ class ChargingController:
                 capped = True
             if not (power or current):
                 self._authorized = None
-            seen = mismatched = lost = False
+            seen = mismatched = lost = zero_unacked = False
             try:
                 # Every address is refreshed even if an earlier one failed:
                 # a refused or ignored 0x3001 must never keep the
@@ -1665,10 +1665,14 @@ class ChargingController:
                         mismatched = mismatched or not good
                         lost = lost or back is None
                         continue
-                    if address == REG_MAX_CHARGING_POWER and value == 0 and good:
-                        self._cap_at = None
-                        if _REASON_CAP_ACK in self._protect:
-                            self._cap_zero_confirmed = True
+                    if address == REG_MAX_CHARGING_POWER and value == 0:
+                        # A zero counts as refreshed only if acknowledged: the
+                        # read-back alone may show an earlier zero.
+                        zero_unacked = not acked
+                        if good:
+                            self._cap_at = None
+                            if acked and _REASON_CAP_ACK in self._protect:
+                                self._cap_zero_confirmed = True
                     # The register already holds a refreshed cap (a zero too:
                     # firmware 1.8 lets an unrefreshed zero lapse to full power),
                     # so its read-back cannot prove this write landed: without
@@ -1710,12 +1714,13 @@ class ChargingController:
                         self._cap_zero_confirmed = False
                         self._authorized = None
                         ok = False
-                        await self._send(REG_MAX_CHARGING_POWER, 0, None)
+                        zacked = await self._send(REG_MAX_CHARGING_POWER, 0, None)
                         back = await self._read(REG_MAX_CHARGING_POWER)
                         good = back is not None and back[0] == 0
+                        zero_unacked = not zacked
                         if good:
                             self._cap_at = None
-                            self._cap_zero_confirmed = True
+                            self._cap_zero_confirmed = zacked
                         seen = True
                         mismatched = not good
                         lost = back is None
@@ -1730,10 +1735,12 @@ class ChargingController:
                 self._last_error = "charger setpoint not confirmed by read-back"
                 self._note_readback(False)
                 await self._latch_fault("comms")
-            # Zero written: confirmed True, mismatch False; nothing written or
-            # read-back lost: None (no evidence, the release timer just waits).
+            # Zero written and acknowledged: confirmed True, mismatch False;
+            # nothing written, no ack or read-back lost: None (no evidence,
+            # the release timer just waits).
             await self._note_link_health(
-                ev, not mismatched if seen and power == 0 and not lost else None)
+                ev, not mismatched
+                if seen and power == 0 and not lost and not zero_unacked else None)
         self._counters["refreshes" if ok else "refresh_failures"] += 1
         self._maybe_correct(ev)
         return ok
@@ -2183,16 +2190,24 @@ class ChargingController:
             # While a positive cap is live (its 45 s ack guard and the 60 s
             # validity are running) keep the retry from the start, but never
             # less than 1 s after the end, to keep that safety margin.
-            gap = min(self._retry, self._refresh_interval())
-            if ok:
-                wake = started + self._refresh_interval()
-            elif self._cap_at is not None:
-                wake = max(started + gap, self._clock() + min(gap, 1.0))
-            else:
-                wake = self._clock() + gap
-            while (remaining := wake - self._clock()) > 0:
+            # Recomputed on every wake: a shorter validity seen mid-wait must
+            # bring the next refresh forward.
+            ended = self._clock()
+            while (remaining := self._next_refresh(ok, started, ended)
+                   - self._clock()) > 0:
                 if not await self._sleep_or_wake(remaining):
                     break
+
+    def _next_refresh(self, ok: bool, started: float, ended: float) -> float:
+        interval = self._refresh_interval()
+        if ok:
+            return started + interval
+        gap = min(self._retry, interval)
+        if self._cap_at is not None:
+            return max(started + gap, ended + min(gap, 1.0))
+        # Never later than the normal cadence: a long stalled refresh must not
+        # push the next zero past validity/3.
+        return min(ended + gap, started + interval)
 
     async def _sleep_or_wake(self, seconds: float) -> bool:
         """Sleep; True if woken early because the refresh interval shrank."""

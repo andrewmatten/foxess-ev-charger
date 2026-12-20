@@ -7,7 +7,7 @@ More fixes for chargers whose Modbus TCP server stalls intermittently (#6). The 
 - A failed setpoint refresh now waits its 3 s retry from when it ended. It used to retry at once after a 5 s timeout, piling more requests onto a charger that had just stalled.
 - A zero power cap refresh whose write was not acknowledged is now retried within 3 s, even if the read-back still shows the earlier zero. Firmware 1.8 lets an unrefreshed zero lapse to full power, so a matching read-back cannot prove the refresh landed.
 - A charger that refuses Max Charging Current (0x3001) writes, while the register still holds the right value, keeps the normal 20 s refresh and is only flagged `current_cap_mismatch`. It used to retry every 3 s. A wrong 0x3001 read-back still latches to zero, as before.
-- New installs poll every 30 s instead of 10 s. Existing installs keep their setting; it can be changed in the integration options (5-300 s).
+- New installs poll every 30 s instead of 10 s, as do older installs that never saved a poll interval. Installs with a saved interval keep it; it can be changed in the integration options (5-300 s).
 
 ## 3.2.1 - 2026-12-20
 
