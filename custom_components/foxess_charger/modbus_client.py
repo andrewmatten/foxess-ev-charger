@@ -59,6 +59,9 @@ MAX_SILENT_TIMEOUTS = 3
 # The first valid reply (read or write) ends the backoff.
 READ_BACKOFF_INITIAL = 5.0
 READ_BACKOFF_MAX = 60.0
+# Only outages longer than this back off, so a short dropout during a charge is
+# still seen the moment it ends (before the 20 s telemetry grace runs out).
+READ_BACKOFF_AFTER = 30.0
 
 # The FoxESS protocol document (V1.06, section 1.4) asks for messages to be
 # sent 500 ms apart. The client's own default is 0 (no pacing) so its framing
@@ -167,6 +170,7 @@ class FoxESSModbusClient:
         self._failing_level = 0
         self._backoff = 0.0
         self._backoff_until: float | None = None
+        self._down_since: float | None = None
 
         # Transport-health counters surfaced by diagnostics.
         self.txid_mismatches     = 0
@@ -280,14 +284,19 @@ class FoxESSModbusClient:
         if close:
             self._close()
             if link_down:
-                self._backoff = (READ_BACKOFF_INITIAL if not self._backoff
-                                 else min(self._backoff * 2, READ_BACKOFF_MAX))
-                self._backoff_until = time.monotonic() + self._backoff
+                now = time.monotonic()
+                if self._down_since is None:
+                    self._down_since = now
+                if now - self._down_since >= READ_BACKOFF_AFTER:
+                    self._backoff = (READ_BACKOFF_INITIAL if not self._backoff
+                                     else min(self._backoff * 2, READ_BACKOFF_MAX))
+                    self._backoff_until = now + self._backoff
         return ModbusNoResponse(message, request_sent=sent)
 
     def _mark_ok(self) -> None:
         self._backoff = 0.0
         self._backoff_until = None
+        self._down_since = None
         if self._failing:
             self._failing = False
             self._failing_level = 0

@@ -32,7 +32,25 @@ class Clock:
 def clock(monkeypatch):
     c = Clock()
     monkeypatch.setattr(mc.time, "monotonic", c)
+    monkeypatch.setattr(mc, "READ_BACKOFF_AFTER", 0.0)
     return c
+
+
+def test_short_outage_never_backs_off(clock, monkeypatch):
+    """A dropout shorter than READ_BACKOFF_AFTER keeps reading every attempt,
+    so the link coming back is seen before the 20 s telemetry grace ends."""
+    monkeypatch.setattr(mc, "READ_BACKOFF_AFTER", 30.0)
+    client = FoxESSModbusClient(HOST, PORT, SLAVE_ID)
+    calls: list[int] = []
+    with patch("socket.create_connection", side_effect=_refuse(calls)):
+        for _ in range(5):                 # 0..20 s of failures, 5 s apart
+            client.read_registers(0x1000, 1)
+            assert client._backoff_until is None
+            clock.t += 5
+        assert len(calls) == 5
+        clock.t += 10                      # now 35 s down
+        client.read_registers(0x1000, 1)
+        assert client._backoff_until == clock.t + 5
 
 
 def _refuse(calls):
