@@ -156,6 +156,9 @@ WORK_MODE_ERRORS = {
        "Set the charger Work Mode to Plug&Charge or Controlled.",
 }
 
+# Modbus exception codes that will not change on a retry (illegal function,
+# address, value); Busy and gateway errors still get the 3 s retry.
+_PERMANENT_REFUSALS = frozenset({1, 2, 3})
 _REASON_TELEMETRY = "telemetry_uncertain"
 _REASON_CAP_ACK = "cap_ack_timeout"
 _REASON_SAFETY = "safety_config_unconfirmed"
@@ -1638,7 +1641,7 @@ class ChargingController:
                 capped = True
             if not (power or current):
                 self._authorized = None
-            seen = mismatched = lost = False
+            seen = mismatched = lost = zero_unacked = False
             try:
                 # Every address is refreshed even if an earlier one failed:
                 # a refused or ignored 0x3001 must never keep the
@@ -1648,18 +1651,39 @@ class ChargingController:
                                        (REG_MAX_CHARGING_POWER, power)):
                     if value is None:
                         continue
+                    refusals = self._counters["refusals"]
                     acked = await self._send(address, value, wire)
                     back = await self._read(address)
                     good = back is not None and back[0] == value
-                    if address == REG_MAX_CHARGING_POWER and value == 0 and good:
-                        self._cap_at = None
-                        if _REASON_CAP_ACK in self._protect:
-                            self._cap_zero_confirmed = True
-                    # The register already holds a refreshed cap, so its read-back
-                    # cannot prove this write landed: without an ack, retry soon.
-                    # Mismatch tracking stays read-back only, so a lossy link
-                    # latches no sooner than before.
-                    ok = ok and good and (acked or not value)
+                    if (address == REG_MAX_CHARGING_CURRENT
+                            and self._counters["refusals"] > refusals
+                            and self._last_refusal is not None
+                            and self._last_refusal[1] in _PERMANENT_REFUSALS):
+                        # The charger answered and refused 0x3001: retrying
+                        # in 3 s will not change its mind. If the read-back
+                        # still holds the value it is only degraded (keeps the
+                        # 20 s cadence); a wrong read-back still fails the
+                        # refresh and counts toward the comms latch.
+                        self._degraded.add(_DEGRADED_CURRENT)
+                        ok = ok and good
+                        seen = True
+                        mismatched = mismatched or not good
+                        lost = lost or back is None
+                        continue
+                    if address == REG_MAX_CHARGING_POWER and value == 0:
+                        # A zero counts as refreshed only if acknowledged: the
+                        # read-back alone may show an earlier zero.
+                        zero_unacked = not acked
+                        if good:
+                            self._cap_at = None
+                            if acked and _REASON_CAP_ACK in self._protect:
+                                self._cap_zero_confirmed = True
+                    # The register already holds a refreshed cap (a zero too:
+                    # firmware 1.8 lets an unrefreshed zero lapse to full power),
+                    # so its read-back cannot prove this write landed: without
+                    # an ack, retry soon. Mismatch tracking stays read-back only,
+                    # so a lossy link latches no sooner than before.
+                    ok = ok and good and acked
                     # An unreadable read-back is unconfirmed, not fine: same
                     # latch window as a wrong read-back.
                     seen = True
@@ -1695,12 +1719,13 @@ class ChargingController:
                         self._cap_zero_confirmed = False
                         self._authorized = None
                         ok = False
-                        await self._send(REG_MAX_CHARGING_POWER, 0, None)
+                        zacked = await self._send(REG_MAX_CHARGING_POWER, 0, None)
                         back = await self._read(REG_MAX_CHARGING_POWER)
                         good = back is not None and back[0] == 0
+                        zero_unacked = not zacked
                         if good:
                             self._cap_at = None
-                            self._cap_zero_confirmed = True
+                            self._cap_zero_confirmed = zacked
                         seen = True
                         mismatched = not good
                         lost = back is None
@@ -1715,10 +1740,14 @@ class ChargingController:
                 self._last_error = "charger setpoint not confirmed by read-back"
                 self._note_readback(False)
                 await self._latch_fault("comms")
-            # Zero written: confirmed True, mismatch False; nothing written or
-            # read-back lost: None (no evidence, the release timer just waits).
-            await self._note_link_health(
-                ev, not mismatched if seen and power == 0 and not lost else None)
+            # Zero written: a wrong read-back is False (resets the release
+            # timer, ack or not); acknowledged and matching is True; nothing
+            # written, no ack or read-back lost: None (no evidence, the
+            # release timer just waits).
+            zero_ev = None
+            if seen and power == 0 and not lost:
+                zero_ev = False if mismatched else (None if zero_unacked else True)
+            await self._note_link_health(ev, zero_ev)
         self._counters["refreshes" if ok else "refresh_failures"] += 1
         self._maybe_correct(ev)
         return ok
@@ -2162,12 +2191,30 @@ class ChargingController:
                 _LOGGER.exception("Setpoint refresh failed")
                 self._counters["refresh_failures"] += 1
                 ok = False
-            while (remaining := started + (
-                self._refresh_interval()
-                if ok else min(self._retry, self._refresh_interval())
-            ) - self._clock()) > 0:
+            # A healthy refresh keeps its cadence from the start; a failed one
+            # waits the retry from when it ended, so a refresh that spent its
+            # retry on a timeout does not go straight back to a stalled link.
+            # While a positive cap is live (its 45 s ack guard and the 60 s
+            # validity are running) keep the retry from the start, but never
+            # less than 1 s after the end, to keep that safety margin.
+            # Recomputed on every wake: a shorter validity seen mid-wait must
+            # bring the next refresh forward.
+            ended = self._clock()
+            while (remaining := self._next_refresh(ok, started, ended)
+                   - self._clock()) > 0:
                 if not await self._sleep_or_wake(remaining):
                     break
+
+    def _next_refresh(self, ok: bool, started: float, ended: float) -> float:
+        interval = self._refresh_interval()
+        if ok:
+            return started + interval
+        gap = min(self._retry, interval)
+        if self._cap_at is not None:
+            return max(started + gap, ended + min(gap, 1.0))
+        # Never later than the normal cadence (a long stalled refresh must not
+        # push the next zero past validity/3), but at least 1 s after the end.
+        return min(ended + gap, max(started + interval, ended + min(gap, 1.0)))
 
     async def _sleep_or_wake(self, seconds: float) -> bool:
         """Sleep; True if woken early because the refresh interval shrank."""

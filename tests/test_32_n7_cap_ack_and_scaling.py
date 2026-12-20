@@ -62,6 +62,9 @@ async def test_short_validity_scales_cap_ack_limit_and_telemetry_grace():
     # Recover, then verify telemetry grace scales to 5 s at 15 s validity.
     io.lose_reply.clear()
     io.clock.now += 1.0
+    await c._op_refresh()   # 3.2.2: the protective zero must be acked first
+    assert c.phase == "uncertain" and io.regs[POW] == 0
+    io.clock.now += 1.0
     await c._op_refresh()
     assert c.phase == "enabled" and io.regs[POW] == 70
     io.writes.clear()

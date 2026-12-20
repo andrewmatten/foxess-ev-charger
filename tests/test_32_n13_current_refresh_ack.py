@@ -9,7 +9,7 @@ from test_controller import CUR, POW, make, saved
 from test_rebuild_contract import C, FULL, rigs  # noqa: F401 - fixture
 
 
-@pytest.mark.parametrize("mode", ["transport_error", "lost_request", "lost_reply", "refuse"])
+@pytest.mark.parametrize("mode", ["transport_error", "lost_request", "lost_reply"])
 async def test_unacknowledged_current_refresh_retries_at_retry_interval(rigs, mode):
     """An unacknowledged 0x3001 refresh write whose read-back still holds the
     old value must be retried at retry_interval (3 s), not a full 20 s later."""

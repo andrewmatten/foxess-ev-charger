@@ -1,5 +1,14 @@
 # Changelog
 
+## 3.2.2 - 2026-12-20
+
+More fixes for chargers whose Modbus TCP server stalls intermittently (#6). The 20 s setpoint heartbeat, transaction timeout and safety limits are unchanged.
+
+- A failed setpoint refresh now waits its 3 s retry from when it ended. It used to retry at once after a 5 s timeout, piling more requests onto a charger that had just stalled. While a positive cap is live the retry keeps its 3 s-from-start cadence with at least 1 s after the end, so the 45 s and 60 s safety margins are unchanged; a paused retry never comes later than the normal 20 s refresh. The wait is recalculated if Command Time Validity shrinks meanwhile.
+- A zero power cap refresh whose write was not acknowledged is now retried within 3 s, even if the read-back still shows the earlier zero. Firmware 1.8 lets an unrefreshed zero lapse to full power, so a matching read-back cannot prove the refresh landed. Such a zero also no longer counts toward clearing the cap-ack protection or releasing a comms latch; a wrong read-back still resets the release timer.
+- A charger that permanently refuses Max Charging Current (0x3001) writes (Modbus exception 1, 2 or 3), while the register still holds the right value, keeps the normal 20 s refresh and is only flagged `current_cap_mismatch`. It used to retry every 3 s. Busy and other transient errors still get the 3 s retry, and a wrong 0x3001 read-back still latches to zero, as before.
+- New installs poll every 30 s instead of 10 s, as do older installs that never saved a poll interval. Installs with a saved interval keep it; it can be changed in the integration options (5-300 s).
+
 ## 3.2.1 - 2026-12-20
 
 Fixes for chargers whose Modbus TCP server stalls intermittently (#6). The 20 s setpoint heartbeat, transaction timeout and safety limits are unchanged.

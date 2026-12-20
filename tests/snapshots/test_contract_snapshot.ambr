@@ -303,7 +303,7 @@
       'handler': 'foxess_charger',
       'minor_version': 1,
       'options': dict({
-        'scan_interval': 10,
+        'scan_interval': 30,
       }),
       'result': ConfigEntrySnapshot({
         'data': dict({
@@ -351,7 +351,7 @@
       }),
       'minor_version': 1,
       'options': dict({
-        'scan_interval': 10,
+        'scan_interval': 30,
       }),
       'title': 'FoxESS Charger (192.0.2.20)',
       'unique_id': '192.0.2.20-3',
@@ -423,7 +423,7 @@
       '301': FlowResultSnapshot({
         'data_schema': list([
           dict({
-            'default': 10,
+            'default': 30,
             'name': 'scan_interval',
             'required': True,
             'type': 'integer',
@@ -450,7 +450,7 @@
       '4': FlowResultSnapshot({
         'data_schema': list([
           dict({
-            'default': 10,
+            'default': 30,
             'name': 'scan_interval',
             'required': True,
             'type': 'integer',
@@ -491,7 +491,7 @@
       'form': FlowResultSnapshot({
         'data_schema': list([
           dict({
-            'default': 10,
+            'default': 30,
             'name': 'scan_interval',
             'required': True,
             'type': 'integer',
@@ -569,7 +569,7 @@
       'form_after_301': FlowResultSnapshot({
         'data_schema': list([
           dict({
-            'default': 10,
+            'default': 30,
             'name': 'scan_interval',
             'required': True,
             'type': 'integer',
@@ -595,7 +595,7 @@
       'form_after_4': FlowResultSnapshot({
         'data_schema': list([
           dict({
-            'default': 10,
+            'default': 30,
             'name': 'scan_interval',
             'required': True,
             'type': 'integer',
@@ -647,7 +647,7 @@
       'form_without_stored_interval': FlowResultSnapshot({
         'data_schema': list([
           dict({
-            'default': 10,
+            'default': 30,
             'name': 'scan_interval',
             'required': True,
             'type': 'integer',
@@ -886,7 +886,7 @@
         'max_power_kw': 7.3,
       }),
       'DEFAULT_PORT': 502,
-      'DEFAULT_SCAN_INTERVAL': 10,
+      'DEFAULT_SCAN_INTERVAL': 30,
       'DEFAULT_SLAVE_ID': 1,
       'DEFAULT_TIME_VALIDITY': 60,
       'DOMAIN': 'foxess_charger',
