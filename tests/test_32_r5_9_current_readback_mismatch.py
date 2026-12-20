@@ -25,7 +25,7 @@ async def test_unacked_matching_current_flags_only_while_wrong_readback_latches(
     io.refuse.add(CUR)
     for _ in range(4):
         io.clock.now += 20
-        assert not await c._op_refresh()
+        assert await c._op_refresh()   # 3.2.2: a refusal alone is not a failure
         assert c.phase == "enabled"
         assert "current_cap_mismatch" in c.diagnostics["degraded_reasons"]
         assert io.regs[POW] == 70

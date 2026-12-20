@@ -1648,18 +1648,33 @@ class ChargingController:
                                        (REG_MAX_CHARGING_POWER, power)):
                     if value is None:
                         continue
+                    refusals = self._counters["refusals"]
                     acked = await self._send(address, value, wire)
                     back = await self._read(address)
                     good = back is not None and back[0] == value
+                    if (address == REG_MAX_CHARGING_CURRENT
+                            and self._counters["refusals"] > refusals):
+                        # The charger answered and refused 0x3001: retrying
+                        # in 3 s will not change its mind. If the read-back
+                        # still holds the value it is only degraded (keeps the
+                        # 20 s cadence); a wrong read-back still fails the
+                        # refresh and counts toward the comms latch.
+                        self._degraded.add(_DEGRADED_CURRENT)
+                        ok = ok and good
+                        seen = True
+                        mismatched = mismatched or not good
+                        lost = lost or back is None
+                        continue
                     if address == REG_MAX_CHARGING_POWER and value == 0 and good:
                         self._cap_at = None
                         if _REASON_CAP_ACK in self._protect:
                             self._cap_zero_confirmed = True
-                    # The register already holds a refreshed cap, so its read-back
-                    # cannot prove this write landed: without an ack, retry soon.
-                    # Mismatch tracking stays read-back only, so a lossy link
-                    # latches no sooner than before.
-                    ok = ok and good and (acked or not value)
+                    # The register already holds a refreshed cap (a zero too:
+                    # firmware 1.8 lets an unrefreshed zero lapse to full power),
+                    # so its read-back cannot prove this write landed: without
+                    # an ack, retry soon. Mismatch tracking stays read-back only,
+                    # so a lossy link latches no sooner than before.
+                    ok = ok and good and acked
                     # An unreadable read-back is unconfirmed, not fine: same
                     # latch window as a wrong read-back.
                     seen = True
@@ -2162,10 +2177,20 @@ class ChargingController:
                 _LOGGER.exception("Setpoint refresh failed")
                 self._counters["refresh_failures"] += 1
                 ok = False
-            while (remaining := started + (
-                self._refresh_interval()
-                if ok else min(self._retry, self._refresh_interval())
-            ) - self._clock()) > 0:
+            # A healthy refresh keeps its cadence from the start; a failed one
+            # waits the retry from when it ended, so a refresh that spent its
+            # retry on a timeout does not go straight back to a stalled link.
+            # While a positive cap is live (its 45 s ack guard and the 60 s
+            # validity are running) keep the retry from the start, but never
+            # less than 1 s after the end, to keep that safety margin.
+            gap = min(self._retry, self._refresh_interval())
+            if ok:
+                wake = started + self._refresh_interval()
+            elif self._cap_at is not None:
+                wake = max(started + gap, self._clock() + min(gap, 1.0))
+            else:
+                wake = self._clock() + gap
+            while (remaining := wake - self._clock()) > 0:
                 if not await self._sleep_or_wake(remaining):
                     break
 

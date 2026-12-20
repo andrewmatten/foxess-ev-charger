@@ -7,14 +7,15 @@ from test_controller import CUR, POW, POWER, make, saved
 
 async def test_refused_current_writes_keep_charging_with_power_refreshed():
     """A unit that refuses 0x3001 writes while holding the current value keeps
-    charging with 0x3002 refreshed, retrying 0x3001 and flagging degraded."""
+    charging with 0x3002 refreshed and flagged degraded; the refresh counts as
+    done (3.2.2, issue #6: no 3 s retry storm for a refusal)."""
     c, io = await make(saved(power=70, current=100), retry_interval=3.0)
     io.refuse.add(CUR)
 
     for _ in range(8):
         io.clock.now += 15
         ok = await c._op_refresh()
-        assert not ok
+        assert ok
         assert c.phase == "enabled"
         assert "current_cap_mismatch" in c.diagnostics["degraded_reasons"]
         assert io.regs[POW] == 70
