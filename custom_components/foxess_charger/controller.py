@@ -35,6 +35,7 @@ from dataclasses import dataclass, replace
 from typing import Any, Awaitable, Callable
 
 from .const import (
+    BLOCK_CONFIG,
     CP_STATUS_MAP,
     LATCH_RANK,
     MAX_POWER_RAW,
@@ -98,8 +99,10 @@ POLL_BUDGET_S = 8.0
 # Auto-release of a fault latch (paused, see _note_link_health): after a
 # healthy hold of COMMS_LATCH_RELEASE_S (comms) or FAULT_RELEASE_S (fault,
 # stop_failed), doubled per release in the current streak, at most
-# RELEASE_HOLD_MAX_S. A streak ends once that long passes with no latch.
+# COMMS_RELEASE_HOLD_MAX_S (comms) or RELEASE_HOLD_MAX_S. A streak ends once
+# RELEASE_HOLD_MAX_S passes with no latch.
 COMMS_LATCH_RELEASE_S = 120
+COMMS_RELEASE_HOLD_MAX_S = 480
 FAULT_RELEASE_S = 600
 RELEASE_HOLD_MAX_S = 7200
 STOP_FALLBACK_CLEAR_S = 300        # quiet 'stopped' becomes a plain pause
@@ -397,6 +400,7 @@ class ChargingController:
         self._correction: asyncio.Task | None = None
         self._loop_task: asyncio.Task | None = None
         self._validity: int | None = None
+        self._validity_at: float | None = None   # clock of the last 0x3005 seen
         self._last_refusal: tuple[int, int | None] | None = None
         self._last_error: str | None = None
         self.data: dict = {}
@@ -1016,9 +1020,13 @@ class ChargingController:
             and self._clock() - self._mismatch_since >= window
         )
 
-    def _set_validity(self, value: int | None) -> None:
+    def _set_validity(self, value: int | None, *, seen: bool = True) -> None:
+        """``seen``: the value was read back (or a confirmed write), so the
+        refresh may skip its own 0x3005 read for a while."""
         before = self._refresh_interval()
         self._validity = value
+        if seen:
+            self._validity_at = self._clock()
         if self._refresh_interval() < before:
             self._wake.set()
 
@@ -1505,7 +1513,8 @@ class ChargingController:
             while True:
                 self._last_refusal = None
                 if await self._write_once(REG_TIME_VALIDITY, target_validity, None):
-                    self._set_validity(target_validity)
+                    # Acknowledged, not read back: the refresh still reads it.
+                    self._set_validity(target_validity, seen=False)
                     break
                 if self._last_refusal == (REG_TIME_VALIDITY, MODBUS_ILLEGAL_DATA_VALUE):
                     if await self._accept_fixed_validity():
@@ -1559,9 +1568,17 @@ class ChargingController:
             await self._note_session(ev)
             await self._note_starting(ev)
             await self._track_unplug(ev)
-            regs = await self._read(REG_TIME_VALIDITY)
-            if regs is not None:
-                self._set_validity(regs[0])
+            # Re-read 0x3005 unless a poll or confirmed write saw it within
+            # half a refresh interval (so an external change is still caught
+            # by the next refresh), and never right after the status read got
+            # no reply: on a stalling Modbus server that is a second 5 s
+            # timeout (#6). fault_code is None only when that read failed.
+            if ev.fault_code is not None and (
+                    self._validity_at is None
+                    or self._clock() - self._validity_at >= 0.5 * self._refresh_interval()):
+                regs = await self._read(REG_TIME_VALIDITY)
+                if regs is not None:
+                    self._set_validity(regs[0])
             if _REASON_CAP_ACK in self._protect and (
                 self._explicit_zero()
                 or self._intent.stop_fallback
@@ -1755,8 +1772,11 @@ class ChargingController:
         await self._update(enabled=False, safety_latched=False, latch_cause=None)
 
     def _release_hold(self, cause: str) -> float:
-        base = COMMS_LATCH_RELEASE_S if cause == "comms" else FAULT_RELEASE_S
-        return min(base * 2 ** len(self._releases), RELEASE_HOLD_MAX_S)
+        if cause == "comms":
+            # A flaky Modbus server (#6) must not hold charging off for hours.
+            return min(COMMS_LATCH_RELEASE_S * 2 ** len(self._releases),
+                       COMMS_RELEASE_HOLD_MAX_S)
+        return min(FAULT_RELEASE_S * 2 ** len(self._releases), RELEASE_HOLD_MAX_S)
 
     def _maybe_correct(self, ev: _Evidence) -> None:
         """Charging while intent says off: re-assert zero (and Stop if needed)."""
@@ -1889,6 +1909,10 @@ class ChargingController:
             self.data = snap
             if snap.get("work_mode") in WORK_MODE_MAP:
                 self._work_mode = snap["work_mode"]
+            # Fresh config block: its 0x3005 spares the refresh its own read.
+            if snap.get(f"{BLOCK_CONFIG}_block_ok") is True \
+                    and _is_int(snap.get("time_validity")):
+                self._set_validity(snap["time_validity"])
             if self._max_power is None:
                 max_power = snap.get("max_power_raw")
                 if _is_int(max_power) and MIN_ENABLE_POWER_RAW <= max_power <= MAX_POWER_RAW:
