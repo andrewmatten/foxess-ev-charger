@@ -1470,7 +1470,7 @@ class ChargingController:
         drawing" and escalates, like any frame that does not prove idle."""
         if self._intent.stop_fallback:
             return
-        ev = await self._read_status()
+        ev = await self._observe()
         idle = (
             ev.valid
             and ev.status in PAUSED_STATUS
