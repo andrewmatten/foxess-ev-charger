@@ -58,6 +58,17 @@ Change the Work Mode only while no car is connected: the charger applies it only
 
 The scan interval is configurable via the integration options (default 30 s for new installs, range 5-300 s).
 
+### Lite Wi-Fi mode (experimental)
+
+Off by default and **for testing only**. Try it only if your charger keeps dropping off Modbus over Wi-Fi. Turn it on under **Settings → Devices & Services → FoxESS EV Charger → Configure → Experimental**; it applies straight away, without a restart.
+
+- **What it does:** polls at most once a minute, waits 8 s for a reply instead of 5 s, leaves 1 s between requests instead of 0.5 s, checks both limits with one read instead of several, and refreshes an unplugged charger in Controlled mode once a minute instead of every 20 s.
+- **What stays the same:** the power limit is still re-sent about every 20 s while a car is connected, and every safety time limit is unchanged.
+- **Downsides:** readings update more slowly, and pausing or turning on can take longer on a bad link. In Controlled mode it can take up to a minute to notice a car being plugged in.
+- **What it cannot fix:** weak Wi-Fi, or a charger that drops off the network altogether. Sort out the Wi-Fi first (a 2.4 GHz WPA2-only network, or a cable or Wi-Fi bridge to the charger's Ethernet port).
+
+It is not proven to cure dropouts. If it makes no difference after a few days, turn it off again.
+
 ## Entities exposed
 
 - **select** — Work Mode (Controlled / Plug&Charge / Locked); Phase Sequence *(disabled by default)*.

@@ -15,9 +15,11 @@ import voluptuous as vol
 from homeassistant.config_entries import ConfigEntry, ConfigFlow, OptionsFlow
 from homeassistant.const import CONF_SCAN_INTERVAL
 from homeassistant.core import callback
+from homeassistant.data_entry_flow import section
 
 from .const import (
     CONF_HOST,
+    CONF_LITE_WIFI_MODE,
     CONF_PHASE_BOX_FITTED,
     CONF_PORT,
     CONF_SLAVE_ID,
@@ -37,6 +39,8 @@ _LOGGER = logging.getLogger(__name__)
 # Poll interval bounds offered in the options flow, in seconds.
 MIN_SCAN_INTERVAL = 5
 MAX_SCAN_INTERVAL = 300
+# Collapsed section of the options form; its fields are stored flat.
+SECTION_EXPERIMENTAL = "experimental"
 
 CONNECTION_SCHEMA = vol.Schema(
     {
@@ -178,13 +182,15 @@ class FoxESSChargerConfigFlow(ConfigFlow, domain=DOMAIN):
 
 
 class FoxESSChargerOptionsFlow(OptionsFlow):
-    """Poll interval and whether a phase-switch box is fitted."""
+    """Poll interval, phase-switch box and the experimental Lite Wi-Fi mode."""
 
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         errors: dict[str, str] = {}
+        lite = self.config_entry.options.get(CONF_LITE_WIFI_MODE, False)
         if user_input is not None:
+            lite = user_input.get(SECTION_EXPERIMENTAL, {}).get(CONF_LITE_WIFI_MODE, lite)
             interval = user_input.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL)
             if interval < MIN_SCAN_INTERVAL:
                 errors["base"] = "scan_interval_too_low"
@@ -194,6 +200,7 @@ class FoxESSChargerOptionsFlow(OptionsFlow):
                 return self.async_create_entry(title="", data={
                     CONF_SCAN_INTERVAL: interval,
                     CONF_PHASE_BOX_FITTED: user_input.get(CONF_PHASE_BOX_FITTED, False),
+                    **({CONF_LITE_WIFI_MODE: True} if lite else {}),
                 })
         current = self.config_entry.options.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL)
         box = self.config_entry.options.get(CONF_PHASE_BOX_FITTED, False)
@@ -202,6 +209,10 @@ class FoxESSChargerOptionsFlow(OptionsFlow):
             data_schema=vol.Schema({
                 vol.Required(CONF_SCAN_INTERVAL, default=current): int,
                 vol.Optional(CONF_PHASE_BOX_FITTED, default=box): bool,
+                vol.Optional(SECTION_EXPERIMENTAL): section(
+                    vol.Schema({vol.Optional(CONF_LITE_WIFI_MODE, default=lite): bool}),
+                    {"collapsed": True},
+                ),
             }),
             errors=errors,
         )

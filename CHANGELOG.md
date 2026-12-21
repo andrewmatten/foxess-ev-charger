@@ -2,12 +2,13 @@
 
 ## 3.2.4 - unreleased
 
-- When a zero power cap is refused or cannot be confirmed, the 0x4001 Stop fallback now runs unless a valid status frame already shows the charger stopped and not drawing. Before, one dropped status read skipped Stop. A car that has paused itself (status 4) also gets Stop now, because its session is still open and it could resume at the old cap.
+- When a zero power cap is refused or cannot be confirmed, the 0x4001 Stop fallback now runs unless a valid status frame already shows the charger stopped and not drawing. Before, one dropped status read skipped Stop. A car that has paused itself (status 4) also gets Stop now, because its session is still open and it could resume at the old cap. After that, charging has to be turned on again by hand.
 - The Stop fallback re-sends Stop every 3 s until the charger first shows stopped, and a re-send no longer throws away the evidence already collected, so slow (multi-second) status replies cannot make a Stop that worked look like it failed.
 - If restoring a hard fault latch also fails to stop the charger, the error now gives both reasons.
 - The background refresh writes the power cap first and only then retries an intent save that failed earlier. Before, a hung store could hold the cap write back by up to 10 s every cycle.
 - On shutdown, an intent save that is still pending is tried once more. So if storage was briefly broken when you paused, the pause is still on disk after an HA restart (as long as storage works again by shutdown).
 - If the Modbus reply stalls partway through a frame, it now counts as a short read and starts the read backoff after a long outage. Before, it was logged as a connection error and the charger was re-dialled every ~5 s.
+- New experimental option, off by default and for testing only: Lite Wi-Fi mode (#6). It sends fewer requests and waits longer for replies, for chargers that keep dropping off Modbus over Wi-Fi. The 20 s power-limit refresh while a car is connected and all safety limits are unchanged. See the README before trying it.
 
 ## 3.2.3 - 2026-12-21
 

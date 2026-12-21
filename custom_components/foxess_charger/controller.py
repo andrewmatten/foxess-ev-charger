@@ -38,6 +38,8 @@ from .const import (
     BLOCK_CONFIG,
     CP_STATUS_MAP,
     LATCH_RANK,
+    LITE_MESSAGE_INTERVAL,
+    LITE_REPLY_TIMEOUT,
     MAX_POWER_RAW,
     SAVED_POWER_RAW_MAX,
     STATUS_MAP,
@@ -96,6 +98,8 @@ POLL_STEP_S = 0.5
 # Ceiling on how long one poll's optional/identity reads may hold the
 # controller lock on a slow or failing link (status always still runs).
 POLL_BUDGET_S = 8.0
+# Lite Wi-Fi mode: refresh spacing while _lite_idle() (nothing to write).
+LITE_IDLE_REFRESH_S = 60
 # Auto-release of a fault latch (paused, see _note_link_health): after a
 # healthy hold of COMMS_LATCH_RELEASE_S (comms) or FAULT_RELEASE_S (fault,
 # stop_failed), doubled per release in the current streak, at most
@@ -390,6 +394,8 @@ class ChargingController:
         self._lock = asyncio.Lock()
         self._protect: set[str] = set()   # reasons forcing wire zero
         self._degraded: set[str] = set()  # visible, not (yet) protective
+        self._lite = False                # Lite Wi-Fi mode (set_lite_mode)
+        self._normal_timing: tuple[float, float] | None = None
         self._initialized = False
         self._closing = False
         self._busy = 0
@@ -484,6 +490,7 @@ class ChargingController:
             "authorized": self._authorized,
             "reported_time_validity": self._validity,
             "refresh_interval": self._refresh_interval(),
+            "lite_mode": self._lite,
             "last_error": self._last_error,
             "persist_pending": self._persist_pending,
             "persist_error": self._persist_error,
@@ -506,6 +513,33 @@ class ChargingController:
 
     def export_state(self) -> dict:
         return self._export_state(self._intent)
+
+    # ── Lite Wi-Fi mode (experimental) ───────────────────────────────────
+    def set_lite_mode(self, on: bool) -> None:
+        """Fewer requests and a longer reply wait; may be switched live."""
+        if on == self._lite:
+            return
+        self._lite = on
+        set_timing = getattr(self._io, "set_timing", None)
+        if set_timing is None:
+            return
+        if on:
+            self._normal_timing = set_timing(LITE_REPLY_TIMEOUT, LITE_MESSAGE_INTERVAL)
+        elif self._normal_timing is not None:
+            set_timing(*self._normal_timing)
+
+    def _lite_idle(self) -> bool:
+        """Nothing to write and nothing can start by itself: the pause was
+        released by a confirmed unplug and the charger is in Controlled mode.
+        In Plug&Charge (or an unknown mode) a car plugging in starts at once,
+        so the normal cadence stays."""
+        return (
+            self._lite and self._released and self._work_mode == CONTROLLED_MODE
+            and not self._intent.safety_latched and not self._protect
+            and not self._commands and not self._persist_pending
+            and self._bad_count == 0 and self._validity is not None
+            and self._last_obs is not None and self._last_obs.cc_status == 0
+        )
 
     # ── derived wire values ──────────────────────────────────────────────
     def _explicit_zero(self) -> bool:
@@ -744,6 +778,33 @@ class ChargingController:
                 self._cap_at = self._clock() if value else None   # an acked zero cannot lapse
             return True
         return False
+
+    async def _send_setpoint(self, address: int, value: int, wire) -> tuple[bool, bool]:
+        """One refresh write: (acknowledged, permanently refused)."""
+        refusals = self._counters["refusals"]
+        acked = await self._send(address, value, wire)
+        refused = (
+            self._counters["refusals"] > refusals
+            and self._last_refusal is not None
+            and self._last_refusal[1] in _PERMANENT_REFUSALS
+        )
+        return acked, refused
+
+    async def _send_setpoints_lite(self, steps, wire) -> dict[int, tuple]:
+        """Lite mode: all writes first, then one read through 0x3005 as the
+        read-back of every one of them. {address: (acked, refused, back)};
+        ``back`` is None for all if that read fails."""
+        sent = {}
+        for address, value in steps:
+            sent[address] = await self._send_setpoint(address, value, wire)
+        first = steps[0][0]
+        regs = await self._read(first, REG_TIME_VALIDITY - first + 1)
+        if regs is not None:
+            self._set_validity(regs[REG_TIME_VALIDITY - first])
+        return {
+            address: (*result, None if regs is None else regs[address - first:])
+            for address, result in sent.items()
+        }
 
     async def _write_once(self, address: int, value: int, wire: tuple | None) -> bool:
         sent = self._clock()
@@ -1585,6 +1646,11 @@ class ChargingController:
             regs[0])
         return True
 
+    async def _refresh_validity(self) -> None:
+        regs = await self._read(REG_TIME_VALIDITY)
+        if regs is not None:
+            self._set_validity(regs[0])
+
     async def _op_refresh(self) -> bool:
         async with self._lock:
             if _REASON_SAFETY in self._protect and self._clock() >= self._next_safety_try:
@@ -1600,12 +1666,13 @@ class ChargingController:
             # by the next refresh), and never right after the status read got
             # no reply: on a stalling Modbus server that is a second 5 s
             # timeout (#6). fault_code is None only when that read failed.
-            if ev.fault_code is not None and (
-                    self._validity_at is None
-                    or self._clock() - self._validity_at >= 0.5 * self._refresh_interval()):
-                regs = await self._read(REG_TIME_VALIDITY)
-                if regs is not None:
-                    self._set_validity(regs[0])
+            validity_due = ev.fault_code is not None and (
+                self._validity_at is None
+                or self._clock() - self._validity_at >= 0.5 * self._refresh_interval())
+            # Lite mode gets it from the merged read-back below if it can.
+            if validity_due and not (self._lite and self._validity is not None):
+                await self._refresh_validity()
+                validity_due = False
             if _REASON_CAP_ACK in self._protect and (
                 self._explicit_zero()
                 or self._intent.stop_fallback
@@ -1666,23 +1733,25 @@ class ChargingController:
             if not (power or current):
                 self._authorized = None
             seen = mismatched = lost = zero_unacked = False
+            steps = [(a, v) for a, v in ((REG_MAX_CHARGING_CURRENT, current),
+                                         (REG_MAX_CHARGING_POWER, power)) if v is not None]
+            if validity_due and not steps:
+                await self._refresh_validity()
             try:
                 # Every address is refreshed even if an earlier one failed:
                 # a refused or ignored 0x3001 must never keep the
                 # authoritative 0x3002 cap from being re-sent.
                 ok, mismatched, seen = True, False, False
-                for address, value in ((REG_MAX_CHARGING_CURRENT, current),
-                                       (REG_MAX_CHARGING_POWER, power)):
-                    if value is None:
-                        continue
-                    refusals = self._counters["refusals"]
-                    acked = await self._send(address, value, wire)
-                    back = await self._read(address)
+                merged = (await self._send_setpoints_lite(steps, wire)
+                          if self._lite and steps else None)
+                for address, value in steps:
+                    if merged is not None:
+                        acked, refused, back = merged[address]
+                    else:
+                        acked, refused = await self._send_setpoint(address, value, wire)
+                        back = await self._read(address)
                     good = back is not None and back[0] == value
-                    if (address == REG_MAX_CHARGING_CURRENT
-                            and self._counters["refusals"] > refusals
-                            and self._last_refusal is not None
-                            and self._last_refusal[1] in _PERMANENT_REFUSALS):
+                    if address == REG_MAX_CHARGING_CURRENT and refused:
                         # The charger answered and refused 0x3001: retrying
                         # in 3 s will not change its mind. If the read-back
                         # still holds the value it is only degraded (keeps the
@@ -2209,16 +2278,24 @@ class ChargingController:
             self._loop_task = asyncio.get_running_loop().create_task(self._refresh_loop())
 
     async def _refresh_loop(self) -> None:
+        last_ok: float | None = None   # start of the last refresh, if it succeeded
         while not self._closing:
             started = self._clock()
-            try:
-                ok = await self._run(self._op_refresh)
-            except asyncio.CancelledError:
-                raise
-            except Exception:  # noqa: BLE001 - the loop must survive
-                _LOGGER.exception("Setpoint refresh failed")
-                self._counters["refresh_failures"] += 1
-                ok = False
+            if (last_ok is not None and started - last_ok < LITE_IDLE_REFRESH_S
+                    and self._lite_idle()):
+                # Skip this one but keep waking at the normal cadence, so a
+                # plug-in or command is back on it within one interval.
+                ok = True
+            else:
+                try:
+                    ok = await self._run(self._op_refresh)
+                except asyncio.CancelledError:
+                    raise
+                except Exception:  # noqa: BLE001 - the loop must survive
+                    _LOGGER.exception("Setpoint refresh failed")
+                    self._counters["refresh_failures"] += 1
+                    ok = False
+                last_ok = started if ok else None
             # A healthy refresh keeps its cadence from the start; a failed one
             # waits the retry from when it ended, so a refresh that spent its
             # retry on a timeout does not go straight back to a stalled link.

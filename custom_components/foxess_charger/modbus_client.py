@@ -190,6 +190,17 @@ class FoxESSModbusClient:
         # late reply and forces a reconnect.
         self.stale_replies       = 0
 
+    @property
+    def min_interval(self) -> float:
+        """Minimum seconds between two requests; read at the start of each."""
+        return self._min_interval
+
+    @min_interval.setter
+    def min_interval(self, value: float) -> None:
+        if value < 0:
+            raise ValueError("min_interval must not be negative")
+        self._min_interval = value
+
     # ── Framing ───────────────────────────────────────────────────────────────
 
     def _next_tid(self) -> int:

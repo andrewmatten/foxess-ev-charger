@@ -39,6 +39,18 @@
         },
         "data_description": {
           "phase_box_fitted": "Nur einschalten, wenn eine FoxESS-Phasenumschaltbox installiert ist. Ohne Box bewirkt die manuelle Phasenauswahl nichts."
+        },
+        "sections": {
+          "experimental": {
+            "name": "Experimentell",
+            "description": "Nur zum Testen. Ausgeschaltet lassen, außer die Modbus-Verbindung des Ladegeräts bricht über WLAN immer wieder ab.",
+            "data": {
+              "lite_wifi_mode": "Lite-WLAN-Modus (nur zum Testen)"
+            },
+            "data_description": {
+              "lite_wifi_mode": "Sendet weniger Anfragen und wartet länger auf Antworten. Messwerte werden höchstens einmal pro Minute aktualisiert, und eine Pause kann bei schlechter Verbindung später bestätigt werden. Schwaches WLAN lässt sich damit nicht beheben."
+            }
+          }
         }
       }
     },

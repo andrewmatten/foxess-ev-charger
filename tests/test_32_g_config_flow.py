@@ -46,7 +46,8 @@ def _suggested(result) -> dict:
 def _defaults(result) -> dict:
     """The default of each field, keyed by field (the options form style)."""
     return {key.schema: key.default() if callable(key.default) else key.default
-            for key in result["data_schema"].schema}
+            for key in result["data_schema"].schema
+            if key.schema != "experimental"}   # a section has no default of its own
 
 
 class _Client:
