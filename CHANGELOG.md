@@ -1,5 +1,13 @@
 # Changelog
 
+## 3.2.4 - unreleased
+
+- A power-zero write that is refused or unconfirmed now always falls back to the 0x4001 Stop command unless a valid frame proves the charger is idle and not drawing (a dropped status read counts as "maybe drawing", and the vehicle-paused status counts as idle); the Stop confirmation step also now outlasts one Modbus transaction so a single slow read cannot make a honoured Stop look failed.
+- On restart the restored/protective power cap is written before the safety-configuration writes instead of after them (about 25-30 s sooner), clamped to the charger's own rated maximum, and never written as a zero.
+- The refresh cadence is anchored at the moment the refresh takes the controller lock, so a contending poll or a wedged storage save no longer burns the cycle.
+- Closing the controller now retries an intent whose save is still pending, so a pause whose save failed cannot be undone by an HA restart restoring the older enabled record.
+- A Modbus timeout in the middle of a frame now counts as a short read and arms the read backoff, instead of being logged as a connection error with no backoff.
+
 ## 3.2.3 - unreleased
 
 Gentler on chargers whose Modbus TCP server stalls (#6). Safety timers and healthy-link behaviour are unchanged.
