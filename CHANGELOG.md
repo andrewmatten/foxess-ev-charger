@@ -8,7 +8,7 @@
 - The background refresh writes the power cap first and only then retries an intent save that failed earlier. Before, a hung store could hold the cap write back by up to 10 s every cycle.
 - On shutdown, an intent save that is still pending is tried once more. So if storage was briefly broken when you paused, the pause is still on disk after an HA restart (as long as storage works again by shutdown).
 - If the Modbus reply stalls partway through a frame, it now counts as a short read and starts the read backoff after a long outage. Before, it was logged as a connection error and the charger was re-dialled every ~5 s.
-- New experimental option, off by default and for testing only: Lite Wi-Fi mode (#6). It sends fewer requests and waits longer for replies, for chargers that keep dropping off Modbus over Wi-Fi. The 20 s power-limit refresh while a car is connected and all safety limits are unchanged. See the README before trying it.
+- New experimental option, off by default and for testing only: Lite Wi-Fi mode (#6). It sends fewer requests and waits longer for replies, for chargers that keep dropping off Modbus over Wi-Fi. The safety limits keep their settings, but on a slow link they can take several seconds longer to act. See the README before trying it.
 
 ## 3.2.3 - 2026-12-21
 

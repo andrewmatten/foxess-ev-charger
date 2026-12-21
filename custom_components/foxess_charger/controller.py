@@ -1430,11 +1430,14 @@ class ChargingController:
             if ev.valid and ev.status in REFUSING_STATUS:
                 raise ControlError(f"charger refuses to charge (status {ev.status})")
             if ev.valid and ev.cc_status == 1 and ev.status in SESSION_STATUS:
+                await self._keep_cap_alive(wire)
                 return True
             if ev.valid and not enabling:
                 raise ControlError("charging session ended; limit change not applied")
             if ev.valid and ev.cc_status == 0:
                 return False
+            if ev.valid:
+                await self._keep_cap_alive(wire)
             if (
                 controlled and ev.valid and ev.status in STOPPED_STATUS
                 and self._clock() >= next_start
@@ -1453,6 +1456,13 @@ class ChargingController:
                 raise ControlError(
                     self._start_failure(ev, wire, starts, refused, refusal_code))
             await self._sleep(POLL_STEP_S)
+
+    async def _keep_cap_alive(self, wire) -> None:
+        """Lite mode: with slow replies the wait for a session can outlast the
+        ~60 s firmware expiry, so re-send a power cap one refresh interval old."""
+        if (self._lite and wire[0] and self._cap_at is not None
+                and self._clock() - self._cap_at >= self._refresh_interval()):
+            await self._send(REG_MAX_CHARGING_POWER, wire[0], wire)
 
     def _start_failure(self, ev: _Evidence, wire: tuple, starts: int, refused: int,
                        refusal_code: int | None) -> str:
@@ -1523,7 +1533,9 @@ class ChargingController:
                 first = ev.at if first is None else first
             else:
                 first = None
-            if self._clock() >= deadline:
+            # A first stopped frame gets its second one even past the deadline
+            # (slow replies): that frame either confirms it or clears it.
+            if self._clock() >= deadline and first is None:
                 # Never heard the charger = link outage, not a failed stop: the
                 # latch may release once the link is healthy (see _note_link_health).
                 await self._latch_fault("stop_failed" if heard else "comms")

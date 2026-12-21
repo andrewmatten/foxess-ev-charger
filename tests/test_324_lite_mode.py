@@ -4,6 +4,7 @@ a single request."""
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from datetime import timedelta
 from unittest.mock import patch
 
@@ -18,6 +19,7 @@ from ha_harness import Harness, make_entry
 from test_controller import CC, CUR, POW, VALIDITY, FakeIO, make, saved
 
 STATUS_BLOCK = 0x1000
+START = 0x4001
 
 
 class LogIO(FakeIO):
@@ -134,6 +136,72 @@ async def test_each_refusal_is_judged_on_its_own_write():
     assert sent[CUR][:2] == (False, True) and sent[POW][:2] == (False, False)
 
 
+async def test_validity_read_alone_when_nothing_is_written():
+    c, io = await _unplugged(1)          # released: no setpoint to merge with
+    io.clock.now += 20
+    io.log.clear()
+    assert await refresh(c)
+    assert io.log == [("r", STATUS_BLOCK, 28), ("r", VALIDITY, 1)]
+
+
+async def test_unknown_validity_is_read_before_the_writes():
+    c, io = await charging(lite=True)
+    c._validity = c._validity_at = None
+    assert await refresh(c)
+    assert io.log[:2] == [("r", STATUS_BLOCK, 28), ("r", VALIDITY, 1)]
+
+
+@pytest.mark.parametrize("reply_s", [6.0, 7.0])
+@pytest.mark.parametrize("start_s", [5, 12, 19])
+async def test_slow_enable_never_lets_the_cap_lapse(reply_s, start_s):
+    """Firmware drops a cap ~60 s after its last write. With slow replies the
+    wait for the session (``start_s`` after Start) plus the next refresh used
+    to exceed that."""
+    c, io = await make({**saved(), "enabled": False, "current_raw": 160}, io=LogIO())
+    c.set_lite_mode(True)
+    io.regs[0x3000] = 0                   # Controlled
+    io.status_override = 1
+    read, write, caps, starts = io.read, io.write, [], []
+
+    async def slow_read(address, count):
+        io.clock.now += reply_s + 1
+        if starts and io.clock.now - starts[0] >= start_s:
+            io.status_override = 3
+        return await read(address, count)
+
+    async def slow_write(address, value):
+        if address == POW and value:
+            caps.append(io.clock.now)     # applied on receipt, answered later
+        if address == START:
+            starts.append(io.clock.now)
+        io.clock.now += reply_s + 1
+        await write(address, value)
+
+    io.read, io.write = slow_read, slow_write
+    assert (await c.async_enable()).outcome == "confirmed"
+    await refresh(c)
+    await refresh(c)
+    assert len(caps) >= 3
+    assert max(b - a for a, b in zip(caps, caps[1:])) < 60
+
+
+async def test_enable_wait_adds_no_write_when_off():
+    c, io = await make({**saved(), "enabled": False}, io=LogIO())
+    io.status_override = 1
+    read = io.read
+
+    async def slow_read(address, count):
+        io.clock.now += 4
+        sent = [t for t, a, v in io.writes if a == POW and v]
+        if sent and io.clock.now - sent[0] >= 30:
+            io.status_override = 3
+        return await read(address, count)
+
+    io.read = slow_read
+    await c.async_enable()
+    assert len([p for p in io.power_writes() if p]) == 1
+
+
 async def _unplugged(work_mode, *, lite: bool = True):
     c, io = await charging(lite=lite)
     await c.async_pause()
@@ -205,6 +273,8 @@ async def test_plug_in_brings_the_normal_cadence_back_within_one_interval():
     lambda c: setattr(c, "_commands", 1),
     lambda c: setattr(c, "_released", False),
     lambda c: setattr(c, "_validity", None),
+    lambda c: setattr(c, "_intent", replace(c._intent, safety_latched=True)),
+    lambda c: setattr(c, "_last_obs", replace(c._last_obs, cc_status=1)),
 ])
 async def test_anything_unsettled_ends_lite_idle(unsettle):
     c, _ = await _unplugged(0)

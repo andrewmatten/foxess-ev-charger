@@ -2,9 +2,11 @@
 
 A zero setpoint that was refused or unconfirmed escalates to Stop unless a
 VALID frame proves the charger idle and not drawing. A dropped status read
-counts as "maybe drawing". Paused (status 4) counts as idle, and one slow
-status read must not eat the Stop step window."""
+counts as "maybe drawing", and so does paused (status 4). Slow status reads
+must not make a Stop that worked look failed."""
 from __future__ import annotations
+
+import pytest
 
 from custom_components.foxess_charger.const import (
     REG_CHARGING_CONTROL,
@@ -12,6 +14,7 @@ from custom_components.foxess_charger.const import (
 )
 from custom_components.foxess_charger.controller import (
     ChargingController,
+    ControlError,
     Intent,
     STATUS_READ_COUNT,
 )
@@ -114,6 +117,33 @@ async def test_slow_reads_do_not_fail_a_honoured_stop():
     c = await _escalate(slow, clock)
     assert c._intent.stop_fallback is True
     assert c._intent.latch_cause != "stop_failed"
+
+
+@pytest.mark.parametrize("stall", [5.5, 7.0, 7.9])
+async def test_very_slow_replies_do_not_fail_a_honoured_stop(stall):
+    # Lite Wi-Fi mode waits up to 8 s per reply: the first stopped frame then
+    # lands after the 10 s deadline and still deserves its second frame.
+    clock = Clock()
+    io = FakeIO([block(3, cc=1, power=70)] + [block(0, cc=0, power=0)] * 5,
+                clock, stall=stall)
+    write = io.write
+
+    async def slow_write(address, value):
+        clock.t += stall
+        await write(address, value)
+
+    io.write = slow_write
+    c = await _escalate(io, clock)
+    assert c._intent.stop_fallback is True
+    assert c._intent.latch_cause != "stop_failed"
+
+
+async def test_stop_that_never_works_still_latches_with_slow_replies():
+    clock = Clock()
+    io = FakeIO([block(3, cc=1, power=70)] * 20, clock, stall=7.0)
+    with pytest.raises(ControlError):
+        await _escalate(io, clock)
+    assert clock.t - 1000.0 < 40
 
 
 class LossyStopIO(FakeIO):
