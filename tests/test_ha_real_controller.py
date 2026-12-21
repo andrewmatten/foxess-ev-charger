@@ -15,6 +15,7 @@ from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import EVENT_HOMEASSISTANT_FINAL_WRITE, EVENT_HOMEASSISTANT_STOP
 from homeassistant.core import CoreState
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.util.file import WriteError
 
 import custom_components.foxess_charger as integration
 from custom_components.foxess_charger.const import (
@@ -151,14 +152,19 @@ async def test_finished_243_install_is_not_resumed_by_upgrade(
     assert hass.states.get(f"switch.{E}_charging").state == "off"
 
 
+@pytest.mark.parametrize(("method", "error"), [
+    ("async_save", OSError("disk full")),
+    # What a full disk really does: Store logs this one and returns normally.
+    ("_async_write_data", WriteError("disk full")),
+])
 async def test_failed_pause_save_is_retried_when_home_assistant_stops(
-        hass, hass_storage, setup_real):
+        hass, hass_storage, setup_real, method, error):
     """HA does not unload entries when it stops, so closing the controller is
     not enough: the pause must reach the disk from the stop event (3.2.4)."""
     legacy_enabled_with_cap(hass_storage)
     ok, _ = await setup_real(new_sim(state=CHARGING))
     assert ok
-    with patch("homeassistant.helpers.storage.Store.async_save", side_effect=OSError("disk full")), \
+    with patch(f"homeassistant.helpers.storage.Store.{method}", side_effect=error), \
             pytest.raises(HomeAssistantError):
         await hass.services.async_call(
             "switch", "turn_off", {"entity_id": f"switch.{E}_charging"}, blocking=True)
