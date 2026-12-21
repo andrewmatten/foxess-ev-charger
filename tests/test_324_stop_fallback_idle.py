@@ -72,29 +72,67 @@ async def _escalate(io, clock) -> ChargingController:
     return c
 
 
-async def test_stop_fallback_only_skipped_by_a_valid_idle_frame():
+async def test_dropped_read_still_escalates_to_stop():
     clock = Clock()
-
-    # A dropped status read after a refused zero still escalates.
     io = FakeIO([None] + [block(0, cc=0, power=0)] * 5, clock)
-    await _escalate(io, clock)
+    c = await _escalate(io, clock)
     assert io.writes == [(REG_CHARGING_CONTROL, STOP)]
+    assert c._intent.stop_fallback is True
 
-    # A valid idle frame - including paused (4) - does not.
-    for status in (0, 1, 4, 5):
+
+async def test_vehicle_paused_status4_escalates_to_stop():
+    # Status 4 is an open session: with the zero unconfirmed the car may
+    # resume at the old cap, so it is not "idle".
+    clock = Clock()
+    io = FakeIO([block(4, cc=1, power=0)] + [block(5, cc=1, power=0)] * 5, clock)
+    c = await _escalate(io, clock)
+    assert io.writes == [(REG_CHARGING_CONTROL, STOP)]
+    assert c._intent.stop_fallback is True
+
+
+async def test_valid_stopped_frame_skips_stop():
+    clock = Clock()
+    for status in (0, 1, 5):
         io = FakeIO([block(status, cc=1, power=0)], clock)
         await _escalate(io, clock)
         assert io.writes == [], status
 
-    # Valid but drawing: still Stop.
+
+async def test_valid_drawing_frame_stops():
+    clock = Clock()
     io = FakeIO([block(1, cc=1, power=70)] + [block(0, cc=0, power=0)] * 5, clock)
     await _escalate(io, clock)
     assert io.writes == [(REG_CHARGING_CONTROL, STOP)]
 
-    # One slow (2 s) status read per frame must not fail a honoured Stop:
-    # the 3 s step window used to expire before the second agreeing frame.
+
+async def test_slow_reads_do_not_fail_a_honoured_stop():
+    # 4 s per status read: the old 3 s step reset the two-frame evidence on
+    # every re-send, so a honoured Stop was latched stop_failed.
+    clock = Clock()
     slow = FakeIO([block(3, cc=1, power=70)] + [block(0, cc=0, power=0)] * 5,
-                  clock, stall=2.0)
+                  clock, stall=4.0)
     c = await _escalate(slow, clock)
     assert c._intent.stop_fallback is True
-    assert slow.writes == [(REG_CHARGING_CONTROL, STOP)]
+    assert c._intent.latch_cause != "stop_failed"
+
+
+class LossyStopIO(FakeIO):
+    """Keeps charging until it has received `needed` Stop commands."""
+
+    def __init__(self, clock: Clock, needed: int) -> None:
+        super().__init__([], clock)
+        self.needed = needed
+
+    async def read(self, address, count):
+        stops = self.writes.count((REG_CHARGING_CONTROL, STOP))
+        if stops >= self.needed:
+            return block(0, cc=0, power=0)[:count]
+        return block(3, cc=1, power=70)[:count]
+
+
+async def test_lost_stop_is_resent_within_the_window():
+    clock = Clock()
+    io = LossyStopIO(clock, needed=2)
+    c = await _escalate(io, clock)
+    assert io.writes.count((REG_CHARGING_CONTROL, STOP)) >= 2
+    assert c._intent.stop_fallback is True

@@ -51,11 +51,12 @@ class FakeIO:
 async def test_close_retries_a_pending_intent_save():
     clock = Clock()
     saved: list[dict] = []
+    broken = [True]
 
     async def persist(state):
-        saved.append(dict(state))
-        if len(saved) < 2:
+        if broken[0]:
             raise OSError("disk full")
+        saved.append(dict(state))
 
     c = ChargingController(FakeIO(), persist=persist, clock=clock,
                            sleep=clock.sleep)
@@ -65,12 +66,13 @@ async def test_close_retries_a_pending_intent_save():
     except ControlError:
         pass
     assert c._persist_pending is True
-    assert len(saved) == 1
+    assert saved == []
 
+    broken[0] = False                 # the store works again by shutdown
     await c.async_close()
     # One more attempt at the *current* intent, so the record on disk is
     # the paused one before any restart can read it.
-    assert len(saved) == 2
+    assert len(saved) == 1
     assert saved[-1]["enabled"] is False
     assert saved[-1]["revision"] == c.export_state()["revision"]
     assert c._persist_pending is False

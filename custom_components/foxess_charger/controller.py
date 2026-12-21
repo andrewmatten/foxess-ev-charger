@@ -93,10 +93,6 @@ PLUG_AND_CHARGE_MODE = 1           # Work Mode (0x3000) where charger opens sess
 START_RETRY_S = 15.0
 OBSERVATION_GAP_S = 1.0            # pause needs two agreeing reads this far apart
 POLL_STEP_S = 0.5
-# One Stop confirmation step must outlast a single Modbus transaction (the
-# transport's 5 s deadline), so one slow status read cannot eat the window and
-# make a honoured Stop look failed.
-STOP_STEP_S = 10.0
 # Ceiling on how long one poll's optional/identity reads may hold the
 # controller lock on a slow or failing link (status always still runs).
 POLL_BUDGET_S = 8.0
@@ -389,7 +385,6 @@ class ChargingController:
         self._stop_ok_since: float | None = None  # stop fallback clear timer
         self._releases: list[float] = []         # auto-release times of this streak (clock)
         self._wake = asyncio.Event()             # refresh interval shortened
-        self._refresh_started: float | None = None   # when _op_refresh took the lock
         self._read_snapshot = read_snapshot
         self._intent = Intent()
         self._lock = asyncio.Lock()
@@ -1126,11 +1121,11 @@ class ChargingController:
                     await self._latch_fault("hard")
                     try:
                         await self._revoke()
-                    except ControlError:
-                        # A failed revoke (offline charger, Stop fallback that
-                        # timed out) is secondary: it must not mask why the
-                        # hard latch was restored.
-                        pass
+                    except ControlError as revoke_err:
+                        # The latch (and any stop_failed cause) is already in
+                        # force; keep both reasons in the error, not just one.
+                        msg = f"{msg}; {revoke_err}"
+                        self._last_error = msg
                     raise ControlError(msg) from err
                 except _Superseded:
                     self._last_error = (
@@ -1446,35 +1441,47 @@ class ChargingController:
             heard = heard or ev.valid
             return ev.valid and ev.status in STOPPED_STATUS and ev.power_raw <= LOW_POWER_RAW
 
+        # Stop is re-sent every retry interval until a stopped frame is seen;
+        # the two-frame evidence is NOT reset by a re-send, so one slow (5 s)
+        # status read cannot make a honoured Stop look failed.
+        first: float | None = None
+        next_send = self._clock()
         while True:
-            if not self._explicit_zero():
-                raise _Superseded  # user re-enabled meanwhile: do not stop
-            await self._send(REG_CHARGING_CONTROL, STOP_COMMAND, None)
-            step_deadline = min(deadline, self._clock() + max(self._retry, STOP_STEP_S))
-            if await self._await_evidence(stopped, None, step_deadline) is not None:
-                # Stop worked: the latch keeps its cause; stop_failed is only
-                # for a charger heard drawing through zero and Stop (below).
-                await self._update(stop_fallback=True)
-                return
+            if first is None and self._clock() >= next_send:
+                if not self._explicit_zero():
+                    raise _Superseded  # user re-enabled meanwhile: do not stop
+                await self._send(REG_CHARGING_CONTROL, STOP_COMMAND, None)
+                next_send = self._clock() + self._retry
+            ev = await self._observe()
+            if stopped(ev):
+                if first is not None and ev.at - first >= OBSERVATION_GAP_S:
+                    # Stop worked: the latch keeps its cause; stop_failed is only
+                    # for a charger heard drawing through zero and Stop (below).
+                    await self._update(stop_fallback=True)
+                    return
+                first = ev.at if first is None else first
+            else:
+                first = None
             if self._clock() >= deadline:
                 # Never heard the charger = link outage, not a failed stop: the
                 # latch may release once the link is healthy (see _note_link_health).
                 await self._latch_fault("stop_failed" if heard else "comms")
                 raise ControlError("charging did not stop after zero power and Stop")
+            await self._sleep(POLL_STEP_S)
 
     async def _stop_if_drawing(self) -> None:
         """A zero setpoint could not be confirmed (ignored, refused or not
         readable back). 0x4001 Stop is an independent path: use it UNLESS a
-        VALID frame shows the charger idle and not drawing (status 4, paused
-        by the vehicle, counts as idle). A dropped read counts as "maybe
-        drawing" and escalates, like any frame that does not prove idle."""
+        VALID frame already shows what Stop would achieve (a stopped status,
+        not drawing). A dropped read counts as "maybe drawing", and so does
+        status 4 (paused by the vehicle): its session is still open and,
+        with the zero unconfirmed, the car may resume at the old cap."""
         if self._intent.stop_fallback:
             return
         ev = await self._observe()
         idle = (
             ev.valid
-            and ev.status in PAUSED_STATUS
-            and isinstance(ev.power_raw, int)
+            and ev.status in STOPPED_STATUS
             and ev.power_raw <= LOW_POWER_RAW
         )
         if not idle:
@@ -1580,12 +1587,6 @@ class ChargingController:
 
     async def _op_refresh(self) -> bool:
         async with self._lock:
-            # Cadence anchor: taken once the lock is held, so time spent
-            # queued behind a contending poll or a wedged persist cannot eat
-            # this cycle's window.
-            self._refresh_started = self._clock()
-            if self._persist_pending:
-                await self._save_intent()
             if _REASON_SAFETY in self._protect and self._clock() >= self._next_safety_try:
                 await self._configure_safety(self._clock())  # one attempt per interval
             ev = await self._read_status()
@@ -1771,6 +1772,10 @@ class ChargingController:
             if seen and power == 0 and not lost:
                 zero_ev = False if mismatched else (None if zero_unacked else True)
             await self._note_link_health(ev, zero_ev)
+            # Retry a failed save only after the cap went out: a wedged store
+            # (up to persist_timeout) must not hold back the heartbeat write.
+            if self._persist_pending:
+                await self._save_intent()
         self._counters["refreshes" if ok else "refresh_failures"] += 1
         self._maybe_correct(ev)
         return ok
@@ -1906,15 +1911,15 @@ class ChargingController:
                         )
                         _LOGGER.warning(self._last_error)
                         self._intent = replace(self._intent, enabled=False)
-        regs = await self._read(REG_MAX_POWER)
-        if regs is not None and MIN_ENABLE_POWER_RAW <= regs[0] <= MAX_POWER_RAW:
-            self._max_power = regs[0]
         if configure_safety:
             async with self._lock:
                 # Two registers, each wanting its own confirmation_timeout
                 # window (see _configure_safety) - the outer ceiling passed
                 # here must cover both, not just one.
                 await self._configure_safety(self._clock() + self._timeout * 2)
+        regs = await self._read(REG_MAX_POWER)
+        if regs is not None and MIN_ENABLE_POWER_RAW <= regs[0] <= MAX_POWER_RAW:
+            self._max_power = regs[0]
         if saved is None and self._intent.enabled:
             # Adopting a running session with no saved limits: keep the cap
             # it is already running under, if valid, so adoption never
@@ -2205,8 +2210,7 @@ class ChargingController:
 
     async def _refresh_loop(self) -> None:
         while not self._closing:
-            self._refresh_started = None
-            queued_at = self._clock()
+            started = self._clock()
             try:
                 ok = await self._run(self._op_refresh)
             except asyncio.CancelledError:
@@ -2215,12 +2219,6 @@ class ChargingController:
                 _LOGGER.exception("Setpoint refresh failed")
                 self._counters["refresh_failures"] += 1
                 ok = False
-            # Anchored when the refresh actually took the lock, not when it
-            # was queued behind one. If it never ran, the iteration start
-            # stands in - never the end of the iteration, which would push a
-            # failed refresh's wait past the retry window.
-            ended = self._clock()
-            started = queued_at if self._refresh_started is None else self._refresh_started
             # A healthy refresh keeps its cadence from the start; a failed one
             # waits the retry from when it ended, so a refresh that spent its
             # retry on a timeout does not go straight back to a stalled link.

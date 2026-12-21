@@ -2,13 +2,14 @@
 
 ## 3.2.4 - unreleased
 
-- A power-zero write that is refused or unconfirmed now always falls back to the 0x4001 Stop command unless a valid frame proves the charger is idle and not drawing (a dropped status read counts as "maybe drawing", and the vehicle-paused status counts as idle); the Stop confirmation step also now outlasts one Modbus transaction so a single slow read cannot make a honoured Stop look failed.
-- On restart the restored/protective power cap is written before the safety-configuration writes instead of after them (about 25-30 s sooner), clamped to the charger's own rated maximum, and never written as a zero.
-- The refresh cadence is anchored at the moment the refresh takes the controller lock, so a contending poll or a wedged storage save no longer burns the cycle.
-- Closing the controller now retries an intent whose save is still pending, so a pause whose save failed cannot be undone by an HA restart restoring the older enabled record.
-- A Modbus timeout in the middle of a frame now counts as a short read and arms the read backoff, instead of being logged as a connection error with no backoff.
+- When a zero power cap is refused or cannot be confirmed, the 0x4001 Stop fallback now runs unless a valid status frame already shows the charger stopped and not drawing. Before, one dropped status read skipped Stop. A car that has paused itself (status 4) also gets Stop now, because its session is still open and it could resume at the old cap.
+- The Stop fallback re-sends Stop every 3 s until the charger first shows stopped, and a re-send no longer throws away the evidence already collected, so slow (multi-second) status replies cannot make a Stop that worked look like it failed.
+- If restoring a hard fault latch also fails to stop the charger, the error now gives both reasons.
+- The background refresh writes the power cap first and only then retries an intent save that failed earlier. Before, a hung store could hold the cap write back by up to 10 s every cycle.
+- On shutdown, an intent save that is still pending is tried once more. So if storage was briefly broken when you paused, the pause is still on disk after an HA restart (as long as storage works again by shutdown).
+- If the Modbus reply stalls partway through a frame, it now counts as a short read and starts the read backoff after a long outage. Before, it was logged as a connection error and the charger was re-dialled every ~5 s.
 
-## 3.2.3 - unreleased
+## 3.2.3 - 2026-12-21
 
 Gentler on chargers whose Modbus TCP server stalls (#6). Safety timers and healthy-link behaviour are unchanged.
 
