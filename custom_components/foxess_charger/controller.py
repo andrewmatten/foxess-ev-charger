@@ -38,6 +38,8 @@ from .const import (
     BLOCK_CONFIG,
     CP_STATUS_MAP,
     LATCH_RANK,
+    LITE_MESSAGE_INTERVAL,
+    LITE_REPLY_TIMEOUT,
     MAX_POWER_RAW,
     SAVED_POWER_RAW_MAX,
     STATUS_MAP,
@@ -96,6 +98,8 @@ POLL_STEP_S = 0.5
 # Ceiling on how long one poll's optional/identity reads may hold the
 # controller lock on a slow or failing link (status always still runs).
 POLL_BUDGET_S = 8.0
+# Lite Wi-Fi mode: refresh spacing while _lite_idle() (nothing to write).
+LITE_IDLE_REFRESH_S = 60
 # Auto-release of a fault latch (paused, see _note_link_health): after a
 # healthy hold of COMMS_LATCH_RELEASE_S (comms) or FAULT_RELEASE_S (fault,
 # stop_failed), doubled per release in the current streak, at most
@@ -360,6 +364,7 @@ class ChargingController:
         self._good_first: _Evidence | None = None   # recovery candidate
         self._hold_since: float | None = None       # recovery hold start (_op_refresh)
         self._cap_at: float | None = None           # last acknowledged positive power cap write
+        self._next_cap_resend = 0.0                 # see _keep_cap_alive
         self._cap_zero_confirmed = False            # protective cap-ack zero confirmed on wire
         self._next_safety_try = 0.0
         # 0x3005 / 0x3006 values the user set through the number entities;
@@ -390,6 +395,8 @@ class ChargingController:
         self._lock = asyncio.Lock()
         self._protect: set[str] = set()   # reasons forcing wire zero
         self._degraded: set[str] = set()  # visible, not (yet) protective
+        self._lite = False                # Lite Wi-Fi mode (set_lite_mode)
+        self._normal_timing: tuple[float, float] | None = None
         self._initialized = False
         self._closing = False
         self._busy = 0
@@ -484,6 +491,7 @@ class ChargingController:
             "authorized": self._authorized,
             "reported_time_validity": self._validity,
             "refresh_interval": self._refresh_interval(),
+            "lite_mode": self._lite,
             "last_error": self._last_error,
             "persist_pending": self._persist_pending,
             "persist_error": self._persist_error,
@@ -506,6 +514,33 @@ class ChargingController:
 
     def export_state(self) -> dict:
         return self._export_state(self._intent)
+
+    # ── Lite Wi-Fi mode (experimental) ───────────────────────────────────
+    def set_lite_mode(self, on: bool) -> None:
+        """Fewer requests and a longer reply wait; may be switched live."""
+        if on == self._lite:
+            return
+        self._lite = on
+        set_timing = getattr(self._io, "set_timing", None)
+        if set_timing is None:
+            return
+        if on:
+            self._normal_timing = set_timing(LITE_REPLY_TIMEOUT, LITE_MESSAGE_INTERVAL)
+        elif self._normal_timing is not None:
+            set_timing(*self._normal_timing)
+
+    def _lite_idle(self) -> bool:
+        """Nothing to write and nothing can start by itself: the pause was
+        released by a confirmed unplug and the charger is in Controlled mode.
+        In Plug&Charge (or an unknown mode) a car plugging in starts at once,
+        so the normal cadence stays."""
+        return (
+            self._lite and self._released and self._work_mode == CONTROLLED_MODE
+            and not self._intent.safety_latched and not self._protect
+            and not self._commands and not self._persist_pending
+            and self._bad_count == 0 and self._validity is not None
+            and self._last_obs is not None and self._last_obs.cc_status == 0
+        )
 
     # ── derived wire values ──────────────────────────────────────────────
     def _explicit_zero(self) -> bool:
@@ -744,6 +779,33 @@ class ChargingController:
                 self._cap_at = self._clock() if value else None   # an acked zero cannot lapse
             return True
         return False
+
+    async def _send_setpoint(self, address: int, value: int, wire) -> tuple[bool, bool]:
+        """One refresh write: (acknowledged, permanently refused)."""
+        refusals = self._counters["refusals"]
+        acked = await self._send(address, value, wire)
+        refused = (
+            self._counters["refusals"] > refusals
+            and self._last_refusal is not None
+            and self._last_refusal[1] in _PERMANENT_REFUSALS
+        )
+        return acked, refused
+
+    async def _send_setpoints_lite(self, steps, wire) -> dict[int, tuple]:
+        """Lite mode: all writes first, then one read through 0x3005 as the
+        read-back of every one of them. {address: (acked, refused, back)};
+        ``back`` is None for all if that read fails."""
+        sent = {}
+        for address, value in steps:
+            sent[address] = await self._send_setpoint(address, value, wire)
+        first = steps[0][0]
+        regs = await self._read(first, REG_TIME_VALIDITY - first + 1)
+        if regs is not None:
+            self._set_validity(regs[REG_TIME_VALIDITY - first])
+        return {
+            address: (*result, None if regs is None else regs[address - first:])
+            for address, result in sent.items()
+        }
 
     async def _write_once(self, address: int, value: int, wire: tuple | None) -> bool:
         sent = self._clock()
@@ -1119,7 +1181,13 @@ class ChargingController:
                     msg = f"hard fault latch restored: {err}"
                     self._last_error = msg
                     await self._latch_fault("hard")
-                    await self._revoke()
+                    try:
+                        await self._revoke()
+                    except ControlError as revoke_err:
+                        # The latch (and any stop_failed cause) is already in
+                        # force; keep both reasons in the error, not just one.
+                        msg = f"{msg}; {revoke_err}"
+                        self._last_error = msg
                     raise ControlError(msg) from err
                 except _Superseded:
                     self._last_error = (
@@ -1363,11 +1431,14 @@ class ChargingController:
             if ev.valid and ev.status in REFUSING_STATUS:
                 raise ControlError(f"charger refuses to charge (status {ev.status})")
             if ev.valid and ev.cc_status == 1 and ev.status in SESSION_STATUS:
+                await self._keep_cap_alive(wire)
                 return True
             if ev.valid and not enabling:
                 raise ControlError("charging session ended; limit change not applied")
             if ev.valid and ev.cc_status == 0:
                 return False
+            if ev.valid:
+                await self._keep_cap_alive(wire)
             if (
                 controlled and ev.valid and ev.status in STOPPED_STATUS
                 and self._clock() >= next_start
@@ -1386,6 +1457,16 @@ class ChargingController:
                 raise ControlError(
                     self._start_failure(ev, wire, starts, refused, refusal_code))
             await self._sleep(POLL_STEP_S)
+
+    async def _keep_cap_alive(self, wire) -> None:
+        """With slow replies the wait for a session plus the next refresh can
+        outlast the ~60 s firmware expiry, so re-send a power cap that is one
+        refresh interval old (at most once per retry interval if unanswered)."""
+        now = self._clock()
+        if (wire[0] and self._cap_at is not None and now >= self._next_cap_resend
+                and now - self._cap_at >= self._refresh_interval()):
+            await self._send(REG_MAX_CHARGING_POWER, wire[0], wire)
+            self._next_cap_resend = self._clock() + self._retry
 
     def _start_failure(self, ev: _Evidence, wire: tuple, starts: int, refused: int,
                        refusal_code: int | None) -> str:
@@ -1435,30 +1516,52 @@ class ChargingController:
             heard = heard or ev.valid
             return ev.valid and ev.status in STOPPED_STATUS and ev.power_raw <= LOW_POWER_RAW
 
+        # Stop is re-sent every retry interval until a stopped frame is seen;
+        # the two-frame evidence is NOT reset by a re-send, so one slow (5 s)
+        # status read cannot make a honoured Stop look failed.
+        first: float | None = None
+        next_send = self._clock()
         while True:
-            if not self._explicit_zero():
-                raise _Superseded  # user re-enabled meanwhile: do not stop
-            await self._send(REG_CHARGING_CONTROL, STOP_COMMAND, None)
-            step_deadline = min(deadline, self._clock() + self._retry)
-            if await self._await_evidence(stopped, None, step_deadline) is not None:
-                # Stop worked: the latch keeps its cause; stop_failed is only
-                # for a charger heard drawing through zero and Stop (below).
-                await self._update(stop_fallback=True)
-                return
-            if self._clock() >= deadline:
+            if first is None and self._clock() >= next_send:
+                if not self._explicit_zero():
+                    raise _Superseded  # user re-enabled meanwhile: do not stop
+                await self._send(REG_CHARGING_CONTROL, STOP_COMMAND, None)
+                next_send = self._clock() + self._retry
+            ev = await self._observe()
+            if stopped(ev):
+                if first is not None and ev.at - first >= OBSERVATION_GAP_S:
+                    # Stop worked: the latch keeps its cause; stop_failed is only
+                    # for a charger heard drawing through zero and Stop (below).
+                    await self._update(stop_fallback=True)
+                    return
+                first = ev.at if first is None else first
+            else:
+                first = None
+            # A first stopped frame gets its second one even past the deadline
+            # (slow replies): that frame either confirms it or clears it.
+            if self._clock() >= deadline and first is None:
                 # Never heard the charger = link outage, not a failed stop: the
                 # latch may release once the link is healthy (see _note_link_health).
                 await self._latch_fault("stop_failed" if heard else "comms")
                 raise ControlError("charging did not stop after zero power and Stop")
+            await self._sleep(POLL_STEP_S)
 
     async def _stop_if_drawing(self) -> None:
         """A zero setpoint could not be confirmed (ignored, refused or not
-        readable back). 0x4001 Stop is an independent path: use it if the
-        charger is still drawing."""
+        readable back). 0x4001 Stop is an independent path: use it UNLESS a
+        VALID frame already shows what Stop would achieve (a stopped status,
+        not drawing). A dropped read counts as "maybe drawing", and so does
+        status 4 (paused by the vehicle): its session is still open and,
+        with the zero unconfirmed, the car may resume at the old cap."""
         if self._intent.stop_fallback:
             return
-        ev = await self._read_status()
-        if ev.drawing:
+        ev = await self._observe()
+        idle = (
+            ev.valid
+            and ev.status in STOPPED_STATUS
+            and ev.power_raw <= LOW_POWER_RAW
+        )
+        if not idle:
             await self._stop_sequence()
 
     async def _revoke(self) -> None:
@@ -1559,10 +1662,13 @@ class ChargingController:
             regs[0])
         return True
 
+    async def _refresh_validity(self) -> None:
+        regs = await self._read(REG_TIME_VALIDITY)
+        if regs is not None:
+            self._set_validity(regs[0])
+
     async def _op_refresh(self) -> bool:
         async with self._lock:
-            if self._persist_pending:
-                await self._save_intent()
             if _REASON_SAFETY in self._protect and self._clock() >= self._next_safety_try:
                 await self._configure_safety(self._clock())  # one attempt per interval
             ev = await self._read_status()
@@ -1576,12 +1682,13 @@ class ChargingController:
             # by the next refresh), and never right after the status read got
             # no reply: on a stalling Modbus server that is a second 5 s
             # timeout (#6). fault_code is None only when that read failed.
-            if ev.fault_code is not None and (
-                    self._validity_at is None
-                    or self._clock() - self._validity_at >= 0.5 * self._refresh_interval()):
-                regs = await self._read(REG_TIME_VALIDITY)
-                if regs is not None:
-                    self._set_validity(regs[0])
+            validity_due = ev.fault_code is not None and (
+                self._validity_at is None
+                or self._clock() - self._validity_at >= 0.5 * self._refresh_interval())
+            # Lite mode gets it from the merged read-back below if it can.
+            if validity_due and not (self._lite and self._validity is not None):
+                await self._refresh_validity()
+                validity_due = False
             if _REASON_CAP_ACK in self._protect and (
                 self._explicit_zero()
                 or self._intent.stop_fallback
@@ -1642,23 +1749,25 @@ class ChargingController:
             if not (power or current):
                 self._authorized = None
             seen = mismatched = lost = zero_unacked = False
+            steps = [(a, v) for a, v in ((REG_MAX_CHARGING_CURRENT, current),
+                                         (REG_MAX_CHARGING_POWER, power)) if v is not None]
+            if validity_due and not steps:
+                await self._refresh_validity()
             try:
                 # Every address is refreshed even if an earlier one failed:
                 # a refused or ignored 0x3001 must never keep the
                 # authoritative 0x3002 cap from being re-sent.
                 ok, mismatched, seen = True, False, False
-                for address, value in ((REG_MAX_CHARGING_CURRENT, current),
-                                       (REG_MAX_CHARGING_POWER, power)):
-                    if value is None:
-                        continue
-                    refusals = self._counters["refusals"]
-                    acked = await self._send(address, value, wire)
-                    back = await self._read(address)
+                merged = (await self._send_setpoints_lite(steps, wire)
+                          if self._lite and steps else None)
+                for address, value in steps:
+                    if merged is not None:
+                        acked, refused, back = merged[address]
+                    else:
+                        acked, refused = await self._send_setpoint(address, value, wire)
+                        back = await self._read(address)
                     good = back is not None and back[0] == value
-                    if (address == REG_MAX_CHARGING_CURRENT
-                            and self._counters["refusals"] > refusals
-                            and self._last_refusal is not None
-                            and self._last_refusal[1] in _PERMANENT_REFUSALS):
+                    if address == REG_MAX_CHARGING_CURRENT and refused:
                         # The charger answered and refused 0x3001: retrying
                         # in 3 s will not change its mind. If the read-back
                         # still holds the value it is only degraded (keeps the
@@ -1748,6 +1857,10 @@ class ChargingController:
             if seen and power == 0 and not lost:
                 zero_ev = False if mismatched else (None if zero_unacked else True)
             await self._note_link_health(ev, zero_ev)
+            # Retry a failed save only after the cap went out: a wedged store
+            # (up to persist_timeout) must not hold back the heartbeat write.
+            if self._persist_pending:
+                await self._save_intent()
         self._counters["refreshes" if ok else "refresh_failures"] += 1
         self._maybe_correct(ev)
         return ok
@@ -2181,16 +2294,24 @@ class ChargingController:
             self._loop_task = asyncio.get_running_loop().create_task(self._refresh_loop())
 
     async def _refresh_loop(self) -> None:
+        last_ok: float | None = None   # start of the last refresh, if it succeeded
         while not self._closing:
             started = self._clock()
-            try:
-                ok = await self._run(self._op_refresh)
-            except asyncio.CancelledError:
-                raise
-            except Exception:  # noqa: BLE001 - the loop must survive
-                _LOGGER.exception("Setpoint refresh failed")
-                self._counters["refresh_failures"] += 1
-                ok = False
+            if (last_ok is not None and started - last_ok < LITE_IDLE_REFRESH_S
+                    and self._lite_idle()):
+                # Skip this one but keep waking at the normal cadence, so a
+                # plug-in or command is back on it within one interval.
+                ok = True
+            else:
+                try:
+                    ok = await self._run(self._op_refresh)
+                except asyncio.CancelledError:
+                    raise
+                except Exception:  # noqa: BLE001 - the loop must survive
+                    _LOGGER.exception("Setpoint refresh failed")
+                    self._counters["refresh_failures"] += 1
+                    ok = False
+                last_ok = started if ok else None
             # A healthy refresh keeps its cadence from the start; a failed one
             # waits the retry from when it ended, so a refresh that spent its
             # retry on a timeout does not go straight back to a stalled link.
@@ -2239,4 +2360,14 @@ class ChargingController:
                 pass
         while pending := [t for t in self._tasks if not t.done()]:
             await asyncio.gather(*pending, return_exceptions=True)
+        await self.async_save_pending()
         await self._io.close()
+
+    async def async_save_pending(self) -> None:
+        """Retry a failed intent save once more, on close and when HA stops.
+
+        A pause whose save failed is guarded only inside this process: an HA
+        restart (>60 s later) would restore the older enabled record. Saves
+        the *current* intent, never a revision the controller did not adopt."""
+        if self._persist_pending:
+            await self._save_intent()    # never raises

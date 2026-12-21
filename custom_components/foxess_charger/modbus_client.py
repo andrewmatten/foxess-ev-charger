@@ -190,6 +190,17 @@ class FoxESSModbusClient:
         # late reply and forces a reconnect.
         self.stale_replies       = 0
 
+    @property
+    def min_interval(self) -> float:
+        """Minimum seconds between two requests; read at the start of each."""
+        return self._min_interval
+
+    @min_interval.setter
+    def min_interval(self, value: float) -> None:
+        if value < 0:
+            raise ValueError("min_interval must not be negative")
+        self._min_interval = value
+
     # ── Framing ───────────────────────────────────────────────────────────────
 
     def _next_tid(self) -> int:
@@ -239,7 +250,10 @@ class FoxESSModbusClient:
             except (_DeadlineExceeded, TimeoutError) as ex:
                 if no_reply_ok and not buf:
                     raise _NoReplyYet(str(ex)) from ex
-                raise
+                # The deadline ran out mid-frame: a stalled stream, not a
+                # connection error. Re-typed so _transact counts it as a short
+                # read and arms the read backoff.
+                raise _DeadlineExceeded(str(ex)) from ex
             if not chunk:
                 return None
             buf.extend(chunk)
@@ -391,8 +405,10 @@ class FoxESSModbusClient:
                              link_down=True) from ex
         except _DeadlineExceeded as ex:
             counter = "short_reads" if sent else "connection_errors"
+            # A deadline that ran out mid-transaction is a stalled stream too:
+            # back the reads off rather than re-dialing every ~5 s.
             raise self._fail(f"deadline exceeded: {ex}", sent=sent, counter=counter,
-                             link_down=not sent) from ex
+                             link_down=True) from ex
         except (OSError, ValueError) as ex:
             raise self._fail(f"connection error: {ex}", sent=sent,
                              counter="connection_errors", level=logging.ERROR,

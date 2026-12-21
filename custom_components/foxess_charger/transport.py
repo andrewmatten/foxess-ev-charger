@@ -84,6 +84,16 @@ class ModbusRegisterIO:
     def deadline(self) -> float:
         return self._deadline
 
+    def set_timing(self, deadline: float, min_interval: float) -> tuple[float, float]:
+        """Reply deadline and request spacing from the next transaction on.
+        Returns the values they replace."""
+        if deadline <= 0:
+            raise ValueError("deadline must be positive")
+        previous = (self._deadline, self._client.min_interval)
+        self._client.min_interval = min_interval
+        self._deadline = deadline
+        return previous
+
     @property
     def counters(self) -> dict[str, int]:
         """Live values of the client's framing counters (those it has)."""

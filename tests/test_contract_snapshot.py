@@ -27,8 +27,10 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
+import voluptuous_serialize
 from homeassistant import config_entries
 from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant_custom_component.syrupy import HomeAssistantSnapshotExtension
@@ -637,7 +639,13 @@ async def test_config_flow_contract(hass, enable_custom_integrations, snapshot):
 
         def options_result(result):
             # The handler of an options flow is the (random) entry ID.
-            return {**result, "handler": "<entry_id>"}
+            result = {**result, "handler": "<entry_id>"}
+            if result.get("data_schema") is not None:
+                # As HA sends it to the frontend; the snapshot serializer
+                # itself cannot render a form section.
+                result["data_schema"] = voluptuous_serialize.convert(
+                    result["data_schema"], custom_serializer=cv.custom_serializer)
+            return result
 
         options = {}
         options["form"] = options_result(

@@ -13,14 +13,15 @@ import time  # noqa: F401 - kept on module for test_service_context clock patch
 from datetime import timedelta
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import CONF_SCAN_INTERVAL
+from homeassistant.const import CONF_SCAN_INTERVAL, EVENT_HOMEASSISTANT_STOP
 from homeassistant.core import Context, HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryNotReady
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.device_registry import DeviceInfo
 
 from .const import (
-    CONF_HOST, CONF_PORT, CONF_SLAVE_ID, DEFAULT_SCAN_INTERVAL, DOMAIN, PLATFORMS,
+    CONF_HOST, CONF_LITE_WIFI_MODE, CONF_PORT, CONF_SLAVE_ID, DEFAULT_SCAN_INTERVAL,
+    DOMAIN, LITE_MIN_SCAN_INTERVAL, PLATFORMS,
 )
 from .coordinator import FoxESSChargerCoordinator
 from .persistence import ChargerStorage
@@ -141,6 +142,15 @@ async def _async_close_quietly(controller) -> None:
         _LOGGER.exception("Error closing FoxESS controller")
 
 
+def _apply_lite_mode(controller, entry: ConfigEntry) -> int:
+    """Set Lite Wi-Fi mode from the options; returns the poll interval to use."""
+    interval = entry.options.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL)
+    lite = entry.options.get(CONF_LITE_WIFI_MODE) is True
+    if (set_lite_mode := getattr(controller, "set_lite_mode", None)) is not None:
+        set_lite_mode(lite)
+    return max(interval, LITE_MIN_SCAN_INTERVAL) if lite else interval
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Load saved state, start the controller, then the poller and entities."""
     storage = ChargerStorage(hass, entry.entry_id)
@@ -149,6 +159,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     controller = await async_create_controller(
         hass, entry, persist=storage.async_save_controller,
     )
+    scan_interval = _apply_lite_mode(controller, entry)
     try:
         await controller.async_initialize(loaded.controller)
     except Exception as err:
@@ -156,7 +167,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         raise ConfigEntryNotReady(f"FoxESS controller did not initialize: {err}") from err
 
     coordinator = FoxESSChargerCoordinator(
-        hass, controller, entry.options.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL),
+        hass, controller, scan_interval,
         storage=storage, entry_id=entry.entry_id,
     )
     coordinator.restore(loaded.session, loaded.energy)
@@ -202,6 +213,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         coordinator.async_clear_needs_human_issue()
         raise
     entry.async_on_unload(entry.add_update_listener(_async_apply_options))
+
+    async def _async_save_on_stop(_event) -> None:
+        # HA does not unload entries when it stops, so async_close never runs.
+        await controller.async_save_pending()
+
+    entry.async_on_unload(
+        hass.bus.async_listen(EVENT_HOMEASSISTANT_STOP, _async_save_on_stop))
     return True
 
 
@@ -209,10 +227,9 @@ async def _async_apply_options(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Apply options live: a reload would stop the power-cap refresh and the
     charger would fall back to its own maximum. The select reads its option
     from the entry, so listeners are notified to refresh availability."""
-    coordinator = hass.data[DOMAIN][entry.entry_id]["coordinator"]
-    interval = timedelta(
-        seconds=entry.options.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL)
-    )
+    runtime = hass.data[DOMAIN][entry.entry_id]
+    coordinator = runtime["coordinator"]
+    interval = timedelta(seconds=_apply_lite_mode(runtime["controller"], entry))
     if interval != coordinator.update_interval:
         # Poll now: the queued poll keeps the old timing, and the shorter
         # freshness window would mark the entities unavailable until then.

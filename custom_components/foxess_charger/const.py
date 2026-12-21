@@ -42,6 +42,14 @@ DEFAULT_SLAVE_ID = 1          # Modbus unit ID
 DEFAULT_SCAN_INTERVAL = 30    # seconds between polls (new installs); the options flow allows 5-300
 CONF_PHASE_BOX_FITTED = "phase_box_fitted"  # option: a FoxESS phase-switch box is installed
 
+# Lite Wi-Fi mode (experimental option, off by default): fewer requests and
+# more patience for a charger whose Modbus server stalls (#6). It never changes
+# a safety timer or the 20 s setpoint heartbeat.
+CONF_LITE_WIFI_MODE = "lite_wifi_mode"
+LITE_MIN_SCAN_INTERVAL = 60   # seconds between polls, at least
+LITE_REPLY_TIMEOUT = 8.0      # seconds to wait for a reply (normally 5)
+LITE_MESSAGE_INTERVAL = 1.0   # seconds between requests (normally 0.5)
+
 # ── Register map ─────────────────────────────────────────────────────────────
 # Each address is one 16-bit register. The note beside it gives the raw unit
 # ("0.1 A" = tenths of an amp); UINT32 values span two registers, high word

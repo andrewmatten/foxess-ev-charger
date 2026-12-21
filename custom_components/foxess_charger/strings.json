@@ -39,6 +39,18 @@
         },
         "data_description": {
           "phase_box_fitted": "Turn on only if a FoxESS phase-switch box is installed. Without one, the manual phase selector does nothing."
+        },
+        "sections": {
+          "experimental": {
+            "name": "Experimental",
+            "description": "For testing only. Leave this off unless your charger keeps dropping off Modbus over Wi-Fi.",
+            "data": {
+              "lite_wifi_mode": "Lite Wi-Fi mode (testing only)"
+            },
+            "data_description": {
+              "lite_wifi_mode": "Sends fewer requests and waits longer for replies. Readings update at most once a minute, and a pause can take longer to confirm on a bad link. It cannot fix weak Wi-Fi."
+            }
+          }
         }
       }
     },

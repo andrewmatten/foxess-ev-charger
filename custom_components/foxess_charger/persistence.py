@@ -24,7 +24,9 @@ import math
 from typing import Any
 
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers.json import json_bytes
 from homeassistant.helpers.storage import Store
+from homeassistant.util.json import json_loads
 
 from .const import (
     DOMAIN,
@@ -565,6 +567,10 @@ class ChargerStorage:
         if payload is None or self._written.get(name) == payload:
             return
         await store.async_save(payload)
+        # Store only logs a failed write (disk full, read-only) and returns as
+        # if it had worked: read it back, compared as JSON like the file.
+        if await store.async_load() != json_loads(json_bytes(payload)):
+            raise OSError(f"{name} storage was not written")
         self._written[name] = payload
 
     async def _async_write_locked(self, *, state_first: bool = False) -> None:
