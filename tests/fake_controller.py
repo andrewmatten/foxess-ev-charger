@@ -123,6 +123,9 @@ class FakeController:
     async def async_start(self):
         self.started = True
 
+    async def async_save_pending(self):
+        pass
+
     async def async_close(self):
         self.closed = True
 

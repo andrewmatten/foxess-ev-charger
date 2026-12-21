@@ -13,7 +13,7 @@ import time  # noqa: F401 - kept on module for test_service_context clock patch
 from datetime import timedelta
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import CONF_SCAN_INTERVAL
+from homeassistant.const import CONF_SCAN_INTERVAL, EVENT_HOMEASSISTANT_STOP
 from homeassistant.core import Context, HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryNotReady
 from homeassistant.helpers import issue_registry as ir
@@ -213,6 +213,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         coordinator.async_clear_needs_human_issue()
         raise
     entry.async_on_unload(entry.add_update_listener(_async_apply_options))
+
+    async def _async_save_on_stop(_event) -> None:
+        # HA does not unload entries when it stops, so async_close never runs.
+        await controller.async_save_pending()
+
+    entry.async_on_unload(
+        hass.bus.async_listen(EVENT_HOMEASSISTANT_STOP, _async_save_on_stop))
     return True
 
 

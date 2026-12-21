@@ -151,14 +151,14 @@ async def test_unknown_validity_is_read_before_the_writes():
     assert io.log[:2] == [("r", STATUS_BLOCK, 28), ("r", VALIDITY, 1)]
 
 
-@pytest.mark.parametrize("reply_s", [6.0, 7.0])
+@pytest.mark.parametrize(("lite", "reply_s"), [(True, 6.0), (True, 7.0), (False, 4.5), (False, 4.9)])
 @pytest.mark.parametrize("start_s", [5, 12, 19])
-async def test_slow_enable_never_lets_the_cap_lapse(reply_s, start_s):
+async def test_slow_enable_never_lets_the_cap_lapse(lite, reply_s, start_s):
     """Firmware drops a cap ~60 s after its last write. With slow replies the
     wait for the session (``start_s`` after Start) plus the next refresh used
     to exceed that."""
     c, io = await make({**saved(), "enabled": False, "current_raw": 160}, io=LogIO())
-    c.set_lite_mode(True)
+    c.set_lite_mode(lite)
     io.regs[0x3000] = 0                   # Controlled
     io.status_override = 1
     read, write, caps, starts = io.read, io.write, [], []
@@ -185,21 +185,32 @@ async def test_slow_enable_never_lets_the_cap_lapse(reply_s, start_s):
     assert max(b - a for a, b in zip(caps, caps[1:])) < 60
 
 
-async def test_enable_wait_adds_no_write_when_off():
+async def _enable_with_session_after(seconds: float, *, lose_resend: bool = False):
     c, io = await make({**saved(), "enabled": False}, io=LogIO())
     io.status_override = 1
     read = io.read
 
-    async def slow_read(address, count):
-        io.clock.now += 4
+    async def read_then_start(address, count):
         sent = [t for t, a, v in io.writes if a == POW and v]
-        if sent and io.clock.now - sent[0] >= 30:
+        if sent and lose_resend:
+            io.lose_reply = {POW}
+        if sent and io.clock.now - sent[0] >= seconds:
             io.status_override = 3
         return await read(address, count)
 
-    io.read = slow_read
+    io.read = read_then_start
     await c.async_enable()
-    assert len([p for p in io.power_writes() if p]) == 1
+    return [t for t, a, v in io.writes if a == POW and v]
+
+
+async def test_quick_enable_sends_the_cap_once():
+    assert len(await _enable_with_session_after(15)) == 1
+
+
+async def test_unanswered_resend_is_not_repeated_every_half_second():
+    sent = await _enable_with_session_after(30, lose_resend=True)
+    assert 2 <= len(sent) <= 5
+    assert min(b - a for a, b in zip(sent[1:], sent[2:])) >= 3
 
 
 async def _unplugged(work_mode, *, lite: bool = True):

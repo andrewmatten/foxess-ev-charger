@@ -364,6 +364,7 @@ class ChargingController:
         self._good_first: _Evidence | None = None   # recovery candidate
         self._hold_since: float | None = None       # recovery hold start (_op_refresh)
         self._cap_at: float | None = None           # last acknowledged positive power cap write
+        self._next_cap_resend = 0.0                 # see _keep_cap_alive
         self._cap_zero_confirmed = False            # protective cap-ack zero confirmed on wire
         self._next_safety_try = 0.0
         # 0x3005 / 0x3006 values the user set through the number entities;
@@ -1458,11 +1459,14 @@ class ChargingController:
             await self._sleep(POLL_STEP_S)
 
     async def _keep_cap_alive(self, wire) -> None:
-        """Lite mode: with slow replies the wait for a session can outlast the
-        ~60 s firmware expiry, so re-send a power cap one refresh interval old."""
-        if (self._lite and wire[0] and self._cap_at is not None
-                and self._clock() - self._cap_at >= self._refresh_interval()):
+        """With slow replies the wait for a session plus the next refresh can
+        outlast the ~60 s firmware expiry, so re-send a power cap that is one
+        refresh interval old (at most once per retry interval if unanswered)."""
+        now = self._clock()
+        if (wire[0] and self._cap_at is not None and now >= self._next_cap_resend
+                and now - self._cap_at >= self._refresh_interval()):
             await self._send(REG_MAX_CHARGING_POWER, wire[0], wire)
+            self._next_cap_resend = self._clock() + self._retry
 
     def _start_failure(self, ev: _Evidence, wire: tuple, starts: int, refused: int,
                        refusal_code: int | None) -> str:
@@ -2356,13 +2360,14 @@ class ChargingController:
                 pass
         while pending := [t for t in self._tasks if not t.done()]:
             await asyncio.gather(*pending, return_exceptions=True)
-        if self._persist_pending and self._persist is not None:
-            # A pause whose save failed is guarded only inside this process: an
-            # HA restart (>60 s later) would restore the older enabled record.
-            # Retry the *current* intent once here; never write a revision the
-            # controller did not actually adopt.
-            try:
-                await self._save_intent()
-            except Exception:  # noqa: BLE001 - closing must not raise
-                _LOGGER.warning("FoxESS final intent save failed")
+        await self.async_save_pending()
         await self._io.close()
+
+    async def async_save_pending(self) -> None:
+        """Retry a failed intent save once more, on close and when HA stops.
+
+        A pause whose save failed is guarded only inside this process: an HA
+        restart (>60 s later) would restore the older enabled record. Saves
+        the *current* intent, never a revision the controller did not adopt."""
+        if self._persist_pending:
+            await self._save_intent()    # never raises

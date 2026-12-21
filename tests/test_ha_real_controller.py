@@ -12,6 +12,8 @@ from unittest.mock import patch
 
 import pytest
 from homeassistant.config_entries import ConfigEntryState
+from homeassistant.const import EVENT_HOMEASSISTANT_FINAL_WRITE, EVENT_HOMEASSISTANT_STOP
+from homeassistant.core import CoreState
 from homeassistant.exceptions import HomeAssistantError
 
 import custom_components.foxess_charger as integration
@@ -19,7 +21,7 @@ from custom_components.foxess_charger.const import (
     DOMAIN, REG_CHARGING_CONTROL, REG_MAX_CHARGING_POWER,
 )
 from custom_components.foxess_charger.controller import ChargingController
-from custom_components.foxess_charger.persistence import session_key, setpoints_key
+from custom_components.foxess_charger.persistence import session_key, setpoints_key, state_key
 
 from ha_harness import make_entry
 from rebuild_simulator import CHARGING, FINISHED, SimCharger
@@ -147,3 +149,27 @@ async def test_finished_243_install_is_not_resumed_by_upgrade(
     assert sim.positive_cap_writes() == []
     assert sim.status == 5 and sim.measured_power_raw() == 0
     assert hass.states.get(f"switch.{E}_charging").state == "off"
+
+
+async def test_failed_pause_save_is_retried_when_home_assistant_stops(
+        hass, hass_storage, setup_real):
+    """HA does not unload entries when it stops, so closing the controller is
+    not enough: the pause must reach the disk from the stop event (3.2.4)."""
+    legacy_enabled_with_cap(hass_storage)
+    ok, _ = await setup_real(new_sim(state=CHARGING))
+    assert ok
+    with patch("homeassistant.helpers.storage.Store.async_save", side_effect=OSError("disk full")), \
+            pytest.raises(HomeAssistantError):
+        await hass.services.async_call(
+            "switch", "turn_off", {"entity_id": f"switch.{E}_charging"}, blocking=True)
+    stored = hass_storage[state_key(ENTRY)]
+    assert stored["data"]["controller"]["enabled"] is True      # what a restart would load
+    hass.set_state(CoreState.stopping)
+    try:
+        hass.bus.async_fire(EVENT_HOMEASSISTANT_STOP)
+        await hass.async_block_till_done()
+        hass.bus.async_fire(EVENT_HOMEASSISTANT_FINAL_WRITE)
+        await hass.async_block_till_done()
+    finally:
+        hass.set_state(CoreState.running)
+    assert hass_storage[state_key(ENTRY)]["data"]["controller"]["enabled"] is False
