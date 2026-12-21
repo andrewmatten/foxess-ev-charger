@@ -43,7 +43,10 @@ class ScriptedSocket:
 
 
 @pytest.fixture
-def dial():
+def dial(monkeypatch):
+    # These tests check redial mechanics; the 3.2.3 read backoff is tested
+    # separately in test_read_backoff.py.
+    monkeypatch.setattr(mc, "READ_BACKOFF_INITIAL", 0.0)
     socks: list[ScriptedSocket] = []
 
     def _create(*_a, **_k):

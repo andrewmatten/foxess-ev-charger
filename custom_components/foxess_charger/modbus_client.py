@@ -52,6 +52,17 @@ DEFAULT_TRANSACTION_TIMEOUT = 5.0
 # Silent timeouts in a row after which the socket is dropped as half-open.
 MAX_SILENT_TIMEOUTS = 3
 
+# Read backoff after the link drops (issue #6): once a connect fails or a
+# silent socket is reset, reads wait 5 s, then 10, 20, 40, capped at 60 s,
+# before dialing again, so a stalled charger is not handed a fresh socket and
+# request every ~5 s. Writes never wait: a protective cap write always dials.
+# The first valid reply (read or write) ends the backoff.
+READ_BACKOFF_INITIAL = 5.0
+READ_BACKOFF_MAX = 60.0
+# Only outages longer than this back off, so a short dropout during a charge is
+# still seen the moment it ends (before the 20 s telemetry grace runs out).
+READ_BACKOFF_AFTER = 30.0
+
 # The FoxESS protocol document (V1.06, section 1.4) asks for messages to be
 # sent 500 ms apart. The client's own default is 0 (no pacing) so its framing
 # tests run at full speed; the integration passes this value when it builds
@@ -157,6 +168,9 @@ class FoxESSModbusClient:
         self._silent_timeouts = 0
         self._failing = False
         self._failing_level = 0
+        self._backoff = 0.0
+        self._backoff_until: float | None = None
+        self._down_since: float | None = None
 
         # Transport-health counters surfaced by diagnostics.
         self.txid_mismatches     = 0
@@ -255,7 +269,8 @@ class FoxESSModbusClient:
         return header + self._slave_id.to_bytes(1, "big") + pdu
 
     def _fail(self, message: str, *, sent: bool, counter: str | None = None,
-              level: int = logging.WARNING, close: bool = True) -> ModbusNoResponse:
+              level: int = logging.WARNING, close: bool = True,
+              link_down: bool = False) -> ModbusNoResponse:
         if counter:
             setattr(self, counter, getattr(self, counter) + 1)
         # Demote repeats only up to the worst level already logged, so a
@@ -268,9 +283,20 @@ class FoxESSModbusClient:
                     "resetting connection" if close else "connection kept for now")
         if close:
             self._close()
+            if link_down:
+                now = time.monotonic()
+                if self._down_since is None:
+                    self._down_since = now
+                if now - self._down_since >= READ_BACKOFF_AFTER:
+                    self._backoff = (READ_BACKOFF_INITIAL if not self._backoff
+                                     else min(self._backoff * 2, READ_BACKOFF_MAX))
+                    self._backoff_until = now + self._backoff
         return ModbusNoResponse(message, request_sent=sent)
 
     def _mark_ok(self) -> None:
+        self._backoff = 0.0
+        self._backoff_until = None
+        self._down_since = None
         if self._failing:
             self._failing = False
             self._failing_level = 0
@@ -361,13 +387,16 @@ class FoxESSModbusClient:
             self._silent_timeouts += 1
             raise self._fail(f"no reply within the deadline: {ex}", sent=sent,
                              counter="short_reads",
-                             close=self._silent_timeouts >= MAX_SILENT_TIMEOUTS) from ex
+                             close=self._silent_timeouts >= MAX_SILENT_TIMEOUTS,
+                             link_down=True) from ex
         except _DeadlineExceeded as ex:
             counter = "short_reads" if sent else "connection_errors"
-            raise self._fail(f"deadline exceeded: {ex}", sent=sent, counter=counter) from ex
+            raise self._fail(f"deadline exceeded: {ex}", sent=sent, counter=counter,
+                             link_down=not sent) from ex
         except (OSError, ValueError) as ex:
             raise self._fail(f"connection error: {ex}", sent=sent,
-                             counter="connection_errors", level=logging.ERROR) from ex
+                             counter="connection_errors", level=logging.ERROR,
+                             link_down=not sent) from ex
 
     def _check_exception(self, response: bytes, function_code: int, address: int) -> None:
         """Raises ModbusExceptionResponse for a well-formed exception reply to
@@ -391,6 +420,12 @@ class FoxESSModbusClient:
             raise ValueError(f"invalid register count: {count!r}")
         pdu = bytes([FC_READ_HOLDING]) + address.to_bytes(2, "big") + count.to_bytes(2, "big")
         with self._lock:
+            until = self._backoff_until
+            if self._sock is None and until is not None and time.monotonic() < until:
+                # Not counted or logged: nothing was put on the wire.
+                raise ModbusNoResponse(
+                    f"read backoff after link loss ({max(0.0, until - time.monotonic()):.1f} s left)",
+                    request_sent=False)
             response = self._transact(pdu, timeout)
             self._check_exception(response, FC_READ_HOLDING, address)
             if len(response) < 9 or response[7] != FC_READ_HOLDING:
@@ -499,6 +534,10 @@ class FoxESSModbusClient:
         """Closes the persistent connection; waits for any in-flight transaction."""
         with self._lock:
             self._close()
+            # A deliberate reconnect (reload, options change) starts fresh.
+            self._backoff = 0.0
+            self._backoff_until = None
+            self._down_since = None
 
 
 def decode_ascii(regs: list[int] | tuple[int, ...]) -> str:
