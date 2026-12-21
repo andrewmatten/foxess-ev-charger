@@ -1,8 +1,11 @@
-"""On restart the restored power cap is written before the safety writes (#3).
+"""The restored power cap must never precede the safety-configuration writes.
 
-The cap write must come first (the safety configuration can hold ~25-30 s),
-must be clamped to the charger's own maximum, and must never be a zero.
-"""
+Existing contract tests require Command Time Validity (0x3005) and the fallback
+current (0x3006) to be confirmed before the first positive 0x3002 write, and
+forbid any positive cap while safety configuration is unconfirmed. The
+cap-first ordering (AUDIT #3) therefore cannot be shipped; the restored cap is
+established by the first refresh afterwards, and a restart never writes a zero
+into a live session."""
 from __future__ import annotations
 
 import asyncio
@@ -13,9 +16,11 @@ from custom_components.foxess_charger.const import (
     REG_MAX_POWER,
     REG_STATUS_BLOCK_START,
     REG_TIME_VALIDITY,
+)
+from custom_components.foxess_charger.controller import (
+    ChargingController,
     STATUS_READ_COUNT,
 )
-from custom_components.foxess_charger.controller import ChargingController
 from custom_components.foxess_charger.transport import TransportError
 
 
@@ -79,18 +84,13 @@ def _first_write(**kw) -> tuple:
     return asyncio.run(run())
 
 
-def test_restored_cap_is_written_first_and_clamped():
-    # Saved 20.0 kW on a 16.0 kW charger: the early cap is clamped, and the
-    # saved limit is never commanded as is.
-    writes = _first_write(saved=200, max_power=160, cap=330)
-    assert writes[0] == (REG_MAX_CHARGING_POWER, 160)
-    assert (REG_MAX_CHARGING_POWER, 200) not in writes
-    assert writes.index((REG_MAX_CHARGING_POWER, 160)) < writes.index(
-        (REG_TIME_VALIDITY, 60))
-    assert writes.index((REG_MAX_CHARGING_POWER, 160)) < writes.index(
-        (REG_DEFAULT_CURRENT, 60))
-
-    # A valid saved cap mid-charge: written first, and no zero mid-charge.
+def test_restored_cap_never_precedes_safety_configuration():
+    # A valid saved cap mid-charge: the safety writes are confirmed first,
+    # the cap follows from the refresh, and no zero is written mid-charge.
     writes = _first_write(saved=140, max_power=330, cap=330)
-    assert writes[0] == (REG_MAX_CHARGING_POWER, 140)
+    addrs = [a for a, _ in writes]
+    first_pow = addrs.index(REG_MAX_CHARGING_POWER)
+    assert addrs.index(REG_TIME_VALIDITY) < first_pow
+    assert addrs.index(REG_DEFAULT_CURRENT) < first_pow
+    assert writes[first_pow] == (REG_MAX_CHARGING_POWER, 140)
     assert (REG_MAX_CHARGING_POWER, 0) not in writes

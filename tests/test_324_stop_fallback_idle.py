@@ -3,8 +3,7 @@
 A zero setpoint that was refused or unconfirmed escalates to Stop unless a
 VALID frame proves the charger idle and not drawing. A dropped status read
 counts as "maybe drawing". Paused (status 4) counts as idle, and one slow
-status read must not eat the Stop step window.
-"""
+status read must not eat the Stop step window."""
 from __future__ import annotations
 
 import asyncio
@@ -12,9 +11,12 @@ import asyncio
 from custom_components.foxess_charger.const import (
     REG_CHARGING_CONTROL,
     REG_STATUS_BLOCK_START,
+)
+from custom_components.foxess_charger.controller import (
+    ChargingController,
+    Intent,
     STATUS_READ_COUNT,
 )
-from custom_components.foxess_charger.controller import ChargingController, Intent
 from custom_components.foxess_charger.transport import TransportError
 
 STOP = 2

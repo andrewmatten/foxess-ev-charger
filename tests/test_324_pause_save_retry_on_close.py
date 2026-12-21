@@ -1,17 +1,19 @@
 """A pause whose save failed is retried once when the controller closes (#1).
 
 Otherwise an HA restart more than 60 s later restores the older enabled
-record and charging resumes.
-"""
+record and charging resumes."""
 from __future__ import annotations
 
 import asyncio
 
 from custom_components.foxess_charger.const import (
     REG_STATUS_BLOCK_START,
+)
+from custom_components.foxess_charger.controller import (
+    ChargingController,
+    ControlError,
     STATUS_READ_COUNT,
 )
-from custom_components.foxess_charger.controller import ChargingController, ControlError
 from custom_components.foxess_charger.transport import TransportError
 
 

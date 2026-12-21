@@ -1124,7 +1124,13 @@ class ChargingController:
                     msg = f"hard fault latch restored: {err}"
                     self._last_error = msg
                     await self._latch_fault("hard")
-                    await self._revoke()
+                    try:
+                        await self._revoke()
+                    except ControlError:
+                        # A failed revoke (offline charger, Stop fallback that
+                        # timed out) is secondary: it must not mask why the
+                        # hard latch was restored.
+                        pass
                     raise ControlError(msg) from err
                 except _Superseded:
                     self._last_error = (
@@ -1833,27 +1839,6 @@ class ChargingController:
         self._counters["implicit_resume_corrections"] += 1
         self._correction = self._spawn(self._op_apply)
 
-    async def _write_restored_cap(self) -> None:
-        """Write the restored positive power cap *before* the safety-configuration
-        writes, which can hold ~25-30 s on a slow link while the cap has lapsed
-        to the charger's rated maximum.
-
-        Never writes a zero (a restart must not kill a live session) and never
-        a cap above the device's own rating. A zero the intent itself requires
-        (paused, latched, below the minimum, Stop fallback) is left alone."""
-        i = self._intent
-        p = i.power_raw
-        if (
-            not i.enabled or i.safety_latched or i.stop_fallback or self._released
-            or p is None or p < MIN_ENABLE_POWER_RAW
-        ):
-            return
-        if self._max_power is not None:
-            p = min(p, self._max_power)
-        if p < MIN_ENABLE_POWER_RAW:
-            return
-        await self._write_once(REG_MAX_CHARGING_POWER, p, None)
-
     # ── public API ───────────────────────────────────────────────────────
     async def async_initialize(self, saved: dict | None = None, *, configure_safety: bool = True) -> None:
         if configure_safety:
@@ -1926,10 +1911,6 @@ class ChargingController:
             self._max_power = regs[0]
         if configure_safety:
             async with self._lock:
-                # The cap may have lapsed to the charger's rated maximum while
-                # HA was down: establish it before the safety-configuration
-                # writes, which must never delay it.
-                await self._write_restored_cap()
                 # Two registers, each wanting its own confirmation_timeout
                 # window (see _configure_safety) - the outer ceiling passed
                 # here must cover both, not just one.
@@ -2225,6 +2206,7 @@ class ChargingController:
     async def _refresh_loop(self) -> None:
         while not self._closing:
             self._refresh_started = None
+            queued_at = self._clock()
             try:
                 ok = await self._run(self._op_refresh)
             except asyncio.CancelledError:
@@ -2234,9 +2216,11 @@ class ChargingController:
                 self._counters["refresh_failures"] += 1
                 ok = False
             # Anchored when the refresh actually took the lock, not when it
-            # was queued behind one.
+            # was queued behind one. If it never ran, the iteration start
+            # stands in - never the end of the iteration, which would push a
+            # failed refresh's wait past the retry window.
             ended = self._clock()
-            started = ended if self._refresh_started is None else self._refresh_started
+            started = queued_at if self._refresh_started is None else self._refresh_started
             # A healthy refresh keeps its cadence from the start; a failed one
             # waits the retry from when it ended, so a refresh that spent its
             # retry on a timeout does not go straight back to a stalled link.

@@ -1,17 +1,18 @@
 """Refresh cadence is anchored after the lock (#17, v3.2.4).
 
 A contending lock holder (a poll's budget, a wedged persist) must not burn
-the cycle: the cadence starts when the refresh actually took the lock.
-"""
+the cycle: the cadence starts when the refresh actually took the lock."""
 from __future__ import annotations
 
 import asyncio
 
 from custom_components.foxess_charger.const import (
     REG_STATUS_BLOCK_START,
+)
+from custom_components.foxess_charger.controller import (
+    ChargingController,
     STATUS_READ_COUNT,
 )
-from custom_components.foxess_charger.controller import ChargingController
 from custom_components.foxess_charger.transport import TransportError
 
 
