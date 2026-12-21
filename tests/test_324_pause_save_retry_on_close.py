@@ -4,8 +4,6 @@ Otherwise an HA restart more than 60 s later restores the older enabled
 record and charging resumes."""
 from __future__ import annotations
 
-import asyncio
-
 from custom_components.foxess_charger.const import (
     REG_STATUS_BLOCK_START,
 )
@@ -50,32 +48,29 @@ class FakeIO:
         pass
 
 
-def test_close_retries_a_pending_intent_save():
-    async def run():
-        clock = Clock()
-        saved: list[dict] = []
+async def test_close_retries_a_pending_intent_save():
+    clock = Clock()
+    saved: list[dict] = []
 
-        async def persist(state):
-            saved.append(dict(state))
-            if len(saved) < 2:
-                raise OSError("disk full")
+    async def persist(state):
+        saved.append(dict(state))
+        if len(saved) < 2:
+            raise OSError("disk full")
 
-        c = ChargingController(FakeIO(), persist=persist, clock=clock,
-                               sleep=clock.sleep)
-        c._initialized = True
-        try:
-            await c.async_pause()
-        except ControlError:
-            pass
-        assert c._persist_pending is True
-        assert len(saved) == 1
+    c = ChargingController(FakeIO(), persist=persist, clock=clock,
+                           sleep=clock.sleep)
+    c._initialized = True
+    try:
+        await c.async_pause()
+    except ControlError:
+        pass
+    assert c._persist_pending is True
+    assert len(saved) == 1
 
-        await c.async_close()
-        # One more attempt at the *current* intent, so the record on disk is
-        # the paused one before any restart can read it.
-        assert len(saved) == 2
-        assert saved[-1]["enabled"] is False
-        assert saved[-1]["revision"] == c.export_state()["revision"]
-        assert c._persist_pending is False
-
-    asyncio.run(run())
+    await c.async_close()
+    # One more attempt at the *current* intent, so the record on disk is
+    # the paused one before any restart can read it.
+    assert len(saved) == 2
+    assert saved[-1]["enabled"] is False
+    assert saved[-1]["revision"] == c.export_state()["revision"]
+    assert c._persist_pending is False

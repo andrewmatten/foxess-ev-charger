@@ -8,8 +8,6 @@ established by the first refresh afterwards, and a restart never writes a zero
 into a live session."""
 from __future__ import annotations
 
-import asyncio
-
 from custom_components.foxess_charger.const import (
     REG_DEFAULT_CURRENT,
     REG_MAX_CHARGING_POWER,
@@ -74,20 +72,18 @@ def _saved(power_raw: int) -> dict:
     }
 
 
-def _first_write(**kw) -> tuple:
-    async def run():
-        clock = Clock()
-        charger = FakeCharger(**kw)
-        c = ChargingController(charger, clock=clock, sleep=clock.sleep)
-        await c.async_initialize(_saved(kw["saved"]))
-        return charger.writes
-    return asyncio.run(run())
+async def _first_write(saved: int, max_power: int, cap: int) -> list[tuple[int, int]]:
+    clock = Clock()
+    charger = FakeCharger(max_power=max_power, cap=cap)
+    c = ChargingController(charger, clock=clock, sleep=clock.sleep)
+    await c.async_initialize(_saved(saved))
+    return charger.writes
 
 
-def test_restored_cap_never_precedes_safety_configuration():
+async def test_restored_cap_never_precedes_safety_configuration():
     # A valid saved cap mid-charge: the safety writes are confirmed first,
     # the cap follows from the refresh, and no zero is written mid-charge.
-    writes = _first_write(saved=140, max_power=330, cap=330)
+    writes = await _first_write(saved=140, max_power=330, cap=330)
     addrs = [a for a, _ in writes]
     first_pow = addrs.index(REG_MAX_CHARGING_POWER)
     assert addrs.index(REG_TIME_VALIDITY) < first_pow

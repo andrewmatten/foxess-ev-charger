@@ -6,8 +6,6 @@ counts as "maybe drawing". Paused (status 4) counts as idle, and one slow
 status read must not eat the Stop step window."""
 from __future__ import annotations
 
-import asyncio
-
 from custom_components.foxess_charger.const import (
     REG_CHARGING_CONTROL,
     REG_STATUS_BLOCK_START,
@@ -74,32 +72,29 @@ async def _escalate(io, clock) -> ChargingController:
     return c
 
 
-def test_stop_fallback_only_skipped_by_a_valid_idle_frame():
-    async def run():
-        clock = Clock()
+async def test_stop_fallback_only_skipped_by_a_valid_idle_frame():
+    clock = Clock()
 
-        # A dropped status read after a refused zero still escalates.
-        io = FakeIO([None] + [block(0, cc=0, power=0)] * 5, clock)
+    # A dropped status read after a refused zero still escalates.
+    io = FakeIO([None] + [block(0, cc=0, power=0)] * 5, clock)
+    await _escalate(io, clock)
+    assert io.writes == [(REG_CHARGING_CONTROL, STOP)]
+
+    # A valid idle frame - including paused (4) - does not.
+    for status in (0, 1, 4, 5):
+        io = FakeIO([block(status, cc=1, power=0)], clock)
         await _escalate(io, clock)
-        assert io.writes == [(REG_CHARGING_CONTROL, STOP)]
+        assert io.writes == [], status
 
-        # A valid idle frame - including paused (4) - does not.
-        for status in (0, 1, 4, 5):
-            io = FakeIO([block(status, cc=1, power=0)], clock)
-            await _escalate(io, clock)
-            assert io.writes == [], status
+    # Valid but drawing: still Stop.
+    io = FakeIO([block(1, cc=1, power=70)] + [block(0, cc=0, power=0)] * 5, clock)
+    await _escalate(io, clock)
+    assert io.writes == [(REG_CHARGING_CONTROL, STOP)]
 
-        # Valid but drawing: still Stop.
-        io = FakeIO([block(1, cc=1, power=70)] + [block(0, cc=0, power=0)] * 5, clock)
-        await _escalate(io, clock)
-        assert io.writes == [(REG_CHARGING_CONTROL, STOP)]
-
-        # One slow (2 s) status read per frame must not fail a honoured Stop:
-        # the 3 s step window used to expire before the second agreeing frame.
-        slow = FakeIO([block(3, cc=1, power=70)] + [block(0, cc=0, power=0)] * 5,
-                      clock, stall=2.0)
-        c = await _escalate(slow, clock)
-        assert c._intent.stop_fallback is True
-        assert slow.writes == [(REG_CHARGING_CONTROL, STOP)]
-
-    asyncio.run(run())
+    # One slow (2 s) status read per frame must not fail a honoured Stop:
+    # the 3 s step window used to expire before the second agreeing frame.
+    slow = FakeIO([block(3, cc=1, power=70)] + [block(0, cc=0, power=0)] * 5,
+                  clock, stall=2.0)
+    c = await _escalate(slow, clock)
+    assert c._intent.stop_fallback is True
+    assert slow.writes == [(REG_CHARGING_CONTROL, STOP)]

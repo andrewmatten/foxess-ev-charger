@@ -49,17 +49,14 @@ class FakeIO:
         pass
 
 
-def test_cadence_anchored_when_the_refresh_takes_the_lock():
-    async def run():
-        clock = Clock()
-        c = ChargingController(FakeIO(), clock=clock, sleep=clock.sleep)
-        await c._lock.acquire()
-        task = asyncio.ensure_future(c._op_refresh())
-        await asyncio.sleep(0)
-        await asyncio.sleep(0)          # the refresh is queued behind the lock
-        clock.t += 30                   # a contending holder burns 30 s
-        c._lock.release()
-        await task
-        assert c._refresh_started == 1030.0
-
-    asyncio.run(run())
+async def test_cadence_anchored_when_the_refresh_takes_the_lock():
+    clock = Clock()
+    c = ChargingController(FakeIO(), clock=clock, sleep=clock.sleep)
+    await c._lock.acquire()
+    task = asyncio.ensure_future(c._op_refresh())
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)          # the refresh is queued behind the lock
+    clock.t += 30                   # a contending holder burns 30 s
+    c._lock.release()
+    await task
+    assert c._refresh_started == 1030.0
